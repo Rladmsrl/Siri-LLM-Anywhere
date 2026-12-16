@@ -44,6 +44,7 @@ export function route(args,feature,current,id) {
 }
 export function rememberRoute(id,provider) {
   if (!provider) return;
+  if (provider==="default") { Storage.removeItem("voice"); return; }
   try { Storage.setItem("voice",{id,provider,until:Date.now()+600000}); } catch {}
 }
 export function category(code) {

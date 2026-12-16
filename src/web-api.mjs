@@ -1,3 +1,4 @@
+import {normalizeRelayURL} from "./urls.mjs";
 import {fields,identity,hostOf,configured,tasks} from "./routing.mjs";
 import {Storage} from "./deps.mjs";
 import {clearChat,clearImages,imageInfo,week} from "./state.mjs";
@@ -15,7 +16,8 @@ import { failureText } from "./llm.mjs";
 import { isChatModel, listModels } from "./models.mjs";
 import { describeEntry, describeTest } from "./panel.mjs";
 import { DEFAULT_PROVIDER, PROVIDERS, resolveProviderName } from "./providers.mjs";
-import { sealSettings, openSettings, recoveryStatus } from "./recovery.mjs";
+import {nativeReport, orphanKey} from "./native.mjs";
+import { sealSettings, openSettings, recoveryStatus, sameSettings } from "./recovery.mjs";
 import { clearSettings, loadArgs, readSettings, saveSettings, settingsVersion } from "./settings.mjs";
 import { isSettingName, normalizeValues } from "./settings-rules.mjs";
 import { clearAccountStatus, readState, recordTest, resetStats } from "./state.mjs";
@@ -40,10 +42,11 @@ function checkDestination(change) {
   const previous = loadArgs();
   for (const [name,value] of Object.entries(change)) {
     if (!/^(Relay|Custom_[\w-]+_)URL$/.test(name) || value === previous[name]) continue;
-    for (const suffix of ["Key","Headers"]) {
+    if (name==="RelayURL" && normalizeRelayURL(value) && normalizeRelayURL(value)===normalizeRelayURL(previous[name]||"")) continue;
+    for (const suffix of (name==="RelayURL"?["Key"]:["Key","Headers","Body"])) {
       const field = name.slice(0,-3) + suffix;
       if (previous[field] && !Object.hasOwn(change,field))
-        throw new ApiError("更换服务地址时，请同时重新填写或清除原密钥和额外请求头。");
+        throw new ApiError("更换服务地址时，请同时重新填写或清除原密钥、额外请求头和自定义请求体。");
     }
   }
 }
@@ -113,6 +116,7 @@ export function buildView() {
 			values[name] = args[name] ?? value;
 		}
 	}
+	if (orphanKey(saved)) secrets.RelayKey={hint:"未绑定地址"};
 	// 别名和大小写规范成面板里下拉选项的写法
 	values.Provider = resolveProviderName(args.Provider || DEFAULT_PROVIDER) ?? values.Provider;
 	values.ImageProvider = resolveProviderName(args.ImageProvider ?? "") ?? values.ImageProvider;
@@ -154,6 +158,7 @@ export function buildView() {
 		saved: Object.keys(saved),
 		settingsVersion: settingsVersion(saved),
 		recovery: recoveryStatus(),
+		native: nativeReport(saved,args),
 		providers: describeProviders(),
 		builtin: { plain: defaultSystemPrompt(false), draw: defaultSystemPrompt(true), compose: DEFAULT_COMPOSE_PROMPT, vision: DEFAULT_VISION_PROMPT },
 		limits: { timeout: TIMEOUT, custom: MAX_CUSTOM },
@@ -221,12 +226,23 @@ function save({ set = {}, remove = [] }) {
 	const { values, errors } = normalizeValues(set);
 	if (errors.length > 0) throw new ApiError(errors.map(item => item.error).join("\n"));
 	if (!Array.isArray(remove) || remove.some(name => !isSettingName(name))) throw new ApiError("要恢复的设置项不对。");
-	const current=loadArgs(),base=Anywhere.params.all();
+	const saved=readSettings(),current=loadArgs(saved),base=Anywhere.params.all();
+	if (remove.some(name=>Object.hasOwn(values,name))) throw new ApiError("同一字段不能同时修改和恢复。");
+	if (Object.hasOwn(values,"RelayKey") && values.RelayKey && remove.includes("RelayURL"))
+		throw new ApiError("不能在移除地址的同时更换中转密钥。");
+	if (Object.hasOwn(values,"RelayKey") && values.RelayKey && !Object.hasOwn(values,"RelayURL")) {
+		values.RelayURL=normalizeRelayURL(current.RelayURL || "");
+		if (!values.RelayURL) throw new ApiError("请同时确认中转地址并重新填写密钥。");
+	}
+	if (remove.includes("RelayURL") && saved.RelayKey && !remove.includes("RelayKey"))
+		throw new ApiError("请将中转地址和密钥一同恢复。");
+	if (orphanKey(saved) && Object.hasOwn(values,"RelayURL") && !Object.hasOwn(values,"RelayKey"))
+		throw new ApiError("旧中转密钥未绑定地址。请确认地址并重新填写密钥。");
 	const changes={...values};
 	for(const name of remove) changes[name]=base[name]||"";
 	checkDestination(changes);
 	for(const name of remove){
-	  if(name.endsWith("Key")&&changes[name]){const url=name.slice(0,-3)+"URL";if((changes[url]??current[url])!==base[url])throw new ApiError("请先恢复原地址，避免密钥发给其他服务。");}
+	  if(name==="RelayKey"&&changes[name]){const url=name.slice(0,-3)+"URL";if((changes[url]??current[url])!==base[url])throw new ApiError("请先恢复原地址，避免密钥发给其他服务。");}
 	}
 	const next={...current,...changes};
 	if(next.AutoBackup==="1" && (!next.BackupRoute||!configured(next,"Backup").ok)) throw new ApiError("请先选定并配置备用服务");
@@ -362,7 +378,13 @@ function recover({box,apply}) {
 	const {values,time} = openSettings(box);
 	const routes = Object.entries(values).filter(([name,value]) => name.endsWith("URL") && value)
 		.map(([,url]) => hostOf({baseURL:url}) || "未识别地址");
-	if (apply !== true) return {ok:true,count:Object.keys(values).length,time,routes};
+	if (apply !== true) {
+		const cfg = resolveConfig(loadArgs(values));
+		const active = readSettings();
+		const same = Object.keys(active).length > 0 && sameSettings(values,active);
+		return {ok:true,count:Object.keys(values).length,time,routes,same,
+			provider:cfg.label||"未配置",model:cfg.model||"未配置",host:hostOf(cfg)};
+	}
 	// Replace the web layer as a unit. Do not combine two providers' credentials.
 	const remove = Object.keys(readSettings()).filter(k => !Object.hasOwn(values,k));
 	saveSettings({set:values,remove});
@@ -372,7 +394,17 @@ function recover({box,apply}) {
 	return buildView();
 }
 
+function preferNative() {
+	const saved=readSettings();
+	const {take}=nativeReport(saved,loadArgs(saved));
+	if (!take.length) throw new ApiError("原生配置尚未对齐，未改动网页设置。");
+	saveSettings({remove:take});
+	clearChat(); clearAccountStatus();
+	return buildView();
+}
+
 const ACTIONS = {
+	preferNative,
 	backup: () => ({ok:true,box:sealSettings(readSettings())}),
 	recover,
 	clear:clearData, profile, export:()=>({ok:true,data:exportSettings()}), import:({data})=>importSettings(data),
@@ -416,7 +448,7 @@ export async function handleApi(action, rawBody) {
 		}
 		if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError("提交的内容格式不对。");
 	}
-	if (["save","reset","recover","backup"].includes(action) || (action==="clear" && body.target==="settings")) {
+	if (action !== "state") {
 		if (body.expected !== settingsVersion(readSettings()))
 			throw new ApiError("配置或存储状态已经变化，已停止操作。请保留旧页面并检查原订阅。");
 	}

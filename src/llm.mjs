@@ -177,27 +177,13 @@ export function buildRequest(cfg, system, messages, { maxTokens = cfg.maxTokens,
 	return finish(cfg.format === "azure" ? azureEndpoint(cfg, "/chat/completions") : endpoint(cfg.baseURL, "/chat/completions"), body);
 }
 
-/**
- * 从错误响应体里挑出人能看懂的一句话。
- * @param {string} body 响应体
- * @returns {string} 错误信息（最多 200 字）
- */
-export function errorMessage(body) {
-	let message = body.trim();
-	try {
-		const json = JSON.parse(body);
-		const error = json.error ?? json.message ?? json.detail ?? json;
-		message = typeof error === "string" ? error : (error.message ?? JSON.stringify(error));
-	} catch {
-		// 不是 JSON（比如中转站返回的网页），直接用原文
-	}
-	return message.replace(/\s+/g, " ").slice(0, 200) || "（没有内容）";
+// Even an HTTP 200 error can include credentials or prompt text.
+export function errorMessage() {
+	return "服务返回错误，请检查接口、模型和权限。";
 }
 
-/** 「内容不是 JSON」的报错；内容是空的时单独说明，多半是入口没开放这个接口，或被它前面的防护拦了 */
-export function notJsonError(status, body, contentType = "") {
-	if (body.trim()) return new UpstreamError(`上游返回的不是 JSON：${errorMessage(body)}`);
-	return new UpstreamError(`上游返回 ${status}，但内容是空的${contentType ? `（Content-Type: ${contentType}）` : ""}。可能是这个入口没开放这个接口，或被它前面的防护拦了。`);
+export function notJsonError(status, body) {
+	return new UpstreamError(body.trim() ? "上游返回的不是 JSON，请检查服务地址。" : `上游返回 ${status}，但内容为空，请检查接口。`);
 }
 
 /**
@@ -244,10 +230,10 @@ function extractResponses(json) {
  * @returns {{text:string,toolCalls:{name:string,arguments:object}[]}} 回答文本与工具调用
  */
 function extractReply(json) {
-	if (json.type === "error" || json.error) throw new UpstreamError(`上游报错：${errorMessage(JSON.stringify(json))}`);
+	if (json.type === "error" || json.error) throw new UpstreamError(`上游报错：${errorMessage()}`);
 	// OpenAI Responses：整段返回的是 output 数组；流式分片的事件名都以 response. 开头，只有 output_text.delta 里有文字
 	if (json.type === "response.output_text.delta") return { text: String(json.delta ?? ""), toolCalls: [] };
-	if (json.type === "response.failed") throw new UpstreamError(`上游报错：${errorMessage(JSON.stringify(json.response?.error ?? json))}`);
+	if (json.type === "response.failed") throw new UpstreamError(`上游报错：${errorMessage()}`);
 	if (Array.isArray(json.output)) return extractResponses(json);
 	if (typeof json.type === "string" && json.type.startsWith("response.")) return { text: "", toolCalls: [] };
 	// Anthropic：content 是 block 数组；流式分片是 content_block_delta
@@ -280,7 +266,7 @@ function extractReply(json) {
  * @throws {UpstreamError} 状态码不是 2xx、内容不是 JSON、或上游返回了错误信息时
  */
 export function parseResponse(status, body, contentType) {
-	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage(body)}`, status);
+	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage()}`, status);
 	const reply = parseReplyBody(body, status, contentType);
 	return { ...reply, text: stripThinking(reply.text) };
 }
@@ -299,7 +285,12 @@ function parseReplyBody(body, status, contentType) {
 			.flatMap(block => block.split(/\r?\n/).filter(line => line.startsWith("data:")))
 			.map(line => line.slice(5).trim())
 			.filter(data => data && data !== "[DONE]")
-			.map(data => extractReply(JSON.parse(data)).text)
+			.map(data => {
+				let item;
+				try { item = JSON.parse(data); }
+				catch { throw notJsonError(status, data); }
+				return extractReply(item).text;
+			})
 			.join("");
 		return { text, toolCalls: [] };
 	}

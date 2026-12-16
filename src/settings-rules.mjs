@@ -1,3 +1,4 @@
+import {normalizeAzureURL} from "./urls.mjs";
 import { fields } from "./routing.mjs";
 import { IMAGE_PROVIDERS, TIMEOUT, normalizeRelayURL } from "./config.mjs";
 import { FORMATS, MAX_CUSTOM, TOKEN_FIELDS, VISION_MODES, isCustomId, parseBody, parseCustomName, parseHeaders, parseProviderId } from "./custom.mjs";
@@ -114,7 +115,7 @@ const RULES = {
 		const line = singleLine(raw, "中转地址", LIMIT.url);
 		if (line.error || !line.value) return line;
 		const url = normalizeRelayURL(line.value);
-		return url?.startsWith("https://") && !/\s/.test(url) ? ok(url) : fail("中转地址要以 https:// 开头。");
+		return url ? ok(url) : fail("请填写有效的 HTTPS 中转地址。");
 	},
 	RelayFormat: raw => {
 		const text = raw.trim().toLowerCase();
@@ -185,7 +186,7 @@ const CUSTOM_RULES = {
 	URL: raw => {
 		const line = singleLine(raw, "服务商地址", LIMIT.url);
 		if (line.error || !line.value) return line;
-		return /^https:\/\/[^/\s]+/i.test(line.value) && !/\s/.test(line.value) ? line : fail("服务商地址要以 https:// 开头。");
+		return normalizeAzureURL(line.value) ? line : fail("请填写有效的 HTTPS 服务商地址。");
 	},
 	Key: secret("服务商的密钥"),
 	Model: model("模型名称"),

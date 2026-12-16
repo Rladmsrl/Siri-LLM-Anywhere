@@ -53,8 +53,8 @@ export function runtime(ext="amrs", config={}, mock=()=>{throw Error("unexpected
       },
       http:{request:async r=>{
         calls.push(r);
-        const {status=200,data}=await mock(r);
-        return {status,headers:[["Content-Type","application/json"]],body:codec.utf8.encode(JSON.stringify(data))};
+        const {status=200,data,raw}=await mock(r);
+        return {status,headers:[["Content-Type","application/json"]],body:codec.utf8.encode(raw??JSON.stringify(data))};
       }},
       respond:r=>{if (result) throw Error("double response"); result={...r,headers:Object.fromEntries(r.headers||[])};}
     };

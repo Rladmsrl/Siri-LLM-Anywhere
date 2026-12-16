@@ -1,4 +1,5 @@
-import { parseArgument } from "./config.mjs";
+import {resolveConfig} from "./config.mjs";
+import {nativeArgs, effectiveArgs, normalizeFlags} from "./native.mjs";
 import { parseCustomName, parseIds } from "./custom.mjs";
 import { Storage } from "./deps.mjs";
 
@@ -38,8 +39,9 @@ export function readSettings() {
 
 // The UI sees a random version only. Keep the comparison digest in tunnel memory.
 export function settingsVersion(saved) {
+	const native = Object.entries(Anywhere.params.all?.() || {}).sort(([a],[b])=>a<b?-1:a>b?1:0);
 	const fingerprint = Anywhere.codec.hex.encode(Anywhere.crypto.sha256(
-		Anywhere.codec.utf8.encode(JSON.stringify(saved))));
+		Anywhere.codec.utf8.encode(JSON.stringify([saved,native]))));
 	const previous = Storage.getItem("settingsGuard");
 	if (previous?.fingerprint === fingerprint) return previous.id;
 	const id = Anywhere.codec.hex.encode(Anywhere.crypto.randomBytes(16));
@@ -60,10 +62,20 @@ function commitSettings(next) {
  * @returns {Record<string, string>} 交给 resolveConfig 的参数
  */
 export function loadArgs(saved) {
-  const args = {...parseArgument(Anywhere.params.all()), ...(Anywhere.params.get("EnablePanel")==="0"?{}:(saved ?? readSettings()))};
-  if (args.ImageProvider === "off") args.ImageProvider = "";
-  for (const key of ["EnableAccount","EnableVision","EnableCompose"]) if (args[key] !== "1") args[key] = "0";
-  return args;
+  const base = nativeArgs();
+  return effectiveArgs(base,base.EnablePanel==="0" ? {} : (saved ?? readSettings()));
+}
+
+// No implicit retries to a different model on a provider error. This explicit
+// opt-in is exclusively for unavailable local storage and text chat.
+export function conversationArgs() {
+  try { return loadArgs(); }
+  catch (error) {
+    if (!(error instanceof SettingsError)) throw error;
+    const base = normalizeFlags(nativeArgs());
+    if (base.FallbackOnError!=="1" || base.EnableChat!=="1" || !resolveConfig(base).ok) throw error;
+    return {...base, ImageProvider:"", storageFallback:true};
+  }
 }
 
 /**

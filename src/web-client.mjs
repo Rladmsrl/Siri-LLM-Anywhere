@@ -13,7 +13,7 @@
  *
  * @param {{token:string,app?:string}} boot 页面启动时由服务端传入的信息（访问令牌；运行在哪个代理工具里，没传就当 Surge）
  */
-export function client(boot) {
+export function client(boot, makeHistory) {
 	"use strict";
 
 	const SEP = " · ";
@@ -103,7 +103,7 @@ export function client(boot) {
 	 */
 	const api = async (action, body) => {
 		try {
-			if (view && ["save","backup","recover","clear","reset"].includes(action))
+			if (view && action !== "state")
 				body={...body,expected:view.settingsVersion};
 			const utf8 = new TextEncoder();
 			const unhex = s => Uint8Array.from(s.match(/../g), pair => parseInt(pair,16));
@@ -174,7 +174,8 @@ export function client(boot) {
 	const edit = (name, value, clear=false) => {
 		if(ui.testResult){ui.testResult=null;renderOne("test");}
 		ui.drawResult=null;ui.revision=(ui.revision||0)+1;
-		if (!clear && (isSecret(name) ? value === "" : value === saved(name))) delete draft[name];
+		const reenteredBody = name.endsWith("_Body") && Object.hasOwn(draft,name.slice(0,-4)+"URL");
+		if (!clear && !reenteredBody && (isSecret(name) ? value === "" : value === saved(name))) delete draft[name];
 		else draft[name] = value;
 		syncBar();
 	};
@@ -390,7 +391,8 @@ export function client(boot) {
 				grow(h("p",{class:"eyebrow"},ready?config.label+" · 当前配置":"配置待确认"),
 				h("p",{class:"big"},ready?config.model:"选择对话模型")),
 				badge(label,tested?"good":status.testOk===false?"bad":"")),
-			!view.saved.length && !ready ? actionRow(linkButton("以前配过？检查存储和备份",()=>go("settings"))) : null,
+			missing() ? actionRow(button({text:"网页配置缺失 · 查看恢复选项",primary:true,onclick:()=>go("settings")})) :
+			view.native.unbound || !view.saved.length && !ready ? actionRow(linkButton("检查原生参数和备份",()=>go("settings"))) : null,
 			summary?foot(summary):null,
 			list([host&&staticRow("服务地址",host),status.test&&staticRow("连接测试",status.test,status.testOk?"good":"bad"),
 			status.balanceSupported&&row(h("span",{class:"label"},"余额"),grow(status.balance||"暂无"),linkButton("刷新",refreshBalance))]),
@@ -544,7 +546,7 @@ export function client(boot) {
 				textRow({ title: "User-Agent", name: field("UserAgent"), placeholder: view.defaults.userAgent }),
 				areaRow({ title: "额外请求头", hint: view.secrets[field("Headers")] ? (draft[field("Headers")] === "" ? "保存后清除" : "已填写，留空沿用。输入新内容会整体替换。") : "每行一个请求头，值只能是英文。", value: val(field("Headers")), placeholder: "HTTP-Referer: https://example.com\nX-Title: Siri", rows: 3, oninput: event => edit(field("Headers"), event.target.value) }),
 				view.secrets[field("Headers")] && actionRow(linkButton("清除额外请求头",()=>{edit(field("Headers"),"",true);renderOne("model");})),
-				areaRow({ title: "额外请求体参数", hint: "写成 JSON 对象，会合并进每次请求，同名的以这里为准。\n推理模型想关掉思考，一般在这里加一个参数，具体看服务商的文档。", value: val(field("Body")), placeholder: '{"enable_thinking": false}', rows: 3, oninput: event => edit(field("Body"), event.target.value) }),
+				areaRow({ title: "额外请求体参数", hint: "请勿填写密钥。JSON 参数会合并进每次请求，更换地址时请重新填写或清空。\n推理模型想关掉思考，一般在这里加一个参数，具体看服务商的文档。", value: val(field("Body")), placeholder: '{"enable_thinking": false}', rows: 3, oninput: event => edit(field("Body"), event.target.value) }),
 			);
 			if (item.format === "openai" || item.format === "azure") {
 				rows.push(
@@ -873,8 +875,8 @@ export function client(boot) {
 		const r=await api(action,data);
 		if(!r.ok)return toast(r.error,"bad");
 		view=r;ui.revision=(ui.revision||0)+1;ui.testResult=ui.savedResult=ui.drawResult=null;renderAll();syncBar();toast("已完成");
-		if (action==="save"||action==="recover") {
-			if (view.saved.length) await backupCopy(); else forgetCopy(previousId);
+		if (["save","recover","preferNative"].includes(action)) {
+			await backupCopy();
 		}
 		if(action==="clear" && data.target==="settings")forgetCopy(previousId);
 	}
@@ -887,46 +889,125 @@ export function client(boot) {
 	],"追问只在当前隧道保留短期文字，照片不写入对话缓存。网页密钥保存在 Anywhere 本地文件中。");
 	const originCard=()=>card({title:"配置来源",hint:"下列字段由网页覆盖，其余使用规则集参数。恢复单项会立即生效。"},
 		view.saved.length?list(view.saved.map(name=>row(grow(label(name)),linkButton("恢复",async()=>{
-			if(await ask("恢复 "+name,"删除这个网页覆盖值，重新使用原生参数。",{confirm:"恢复"}))await update("save",{remove:[name]});
+			const pair=["RelayURL","RelayKey"].includes(name);
+			if(await ask(pair?"恢复原生中转地址和密钥":"恢复 "+name,pair?"地址和密钥会同时改用原生参数，请先核对原生设置。":"删除这个网页覆盖值，重新使用原生参数。",{confirm:"恢复"}))
+				await update("save",{remove:pair?["RelayURL","RelayKey"]:[name]});
 		})))):foot("当前没有网页覆盖项。"));
-	// Only ciphertext crosses from the script store to the optional browser copy.
-	const localName = id => "siri-llm.backup.1." + id;
+	// All inspection, including equality checks, happens inside the tunnel.
+	const archive = makeHistory();
+	let historyItems=[], historyError="", checking=false, sequence=0;
+	const moment = t=>new Date(t).toLocaleString();
+	const verified = () => historyItems.filter(x=>x.info.ok);
+	const missing = () => !view.saved.length && (historyItems.length || historyError);
 	function localCopy() {
-		if (!view?.recovery?.id) return null;
-		try { return JSON.parse(localStorage.getItem(localName(view.recovery.id))); }
-		catch { return null; }
+		if(!view?.recovery.id)return false;
+		try{return archive.read(localStorage,view.recovery.id).length>0;} catch{return true;}
+	}
+	function redrawProtection(){
+		for (const id of ["hero","security","recovery"])renderOne(id);
 	}
 	function forgetCopy(id) {
-		if (!id) return;
-		try { localStorage.removeItem(localName(id)); }
-		catch { toast("无法清除浏览器里的加密副本，请检查网站数据。","bad"); }
-	}
-	async function backupCopy(download=false) {
-		const id = view?.recovery?.id, expected=view?.settingsVersion;
-		if (!id || !view.saved.length) return;
-		if (download && (hasDraft() || saving)) return toast("请先保存或放弃草稿","bad");
-		const result=await api("backup");
-		if (!view || view.settingsVersion!==expected || view.recovery.id!==id) return;
-		if (!result.ok) return toast("备份失败，请勿刷新订阅。"+result.error,"bad");
-		const raw=JSON.stringify(result.box);
+		if(!id)return;
+		++sequence; checking=false;
 		try {
-			localStorage.setItem(localName(id),raw);
-			if (localStorage.getItem(localName(id))!==raw) throw Error();
-			renderOne("recovery");
-		} catch { toast("浏览器副本写入失败，请下载加密文件。","bad"); }
-		if (download) downloadJson(result.box,"Siri-LLM-backup-"+Date.now()+".json");
+			archive.remove(localStorage,id);
+			historyItems=[];historyError="";
+		} catch {historyError="无法删除历史版本，请检查浏览器网站数据。";}
+		redrawProtection();
 	}
+	async function checkCopies({save=false,download=false}={}) {
+		const id=view?.recovery?.id, expected=view?.settingsVersion;
+		if(!id)return;
+		if(download && (hasDraft()||saving))return toast("请先保存或放弃草稿","bad");
+		const ticket=++sequence;
+		const live=()=>ticket===sequence&&view?.settingsVersion===expected&&view?.recovery.id===id;
+		checking=true; historyError="";
+		// Do not show stale equality or enable restore if a new inspection fails.
+		historyItems=[];
+		redrawProtection();
+		try {
+			let fresh;
+			if((save || download) && view.saved.length){
+				const result=await api("backup");
+				if(!live())return;
+				if(!result.ok)throw Error(result.error);
+				fresh=result.box;
+				const checked=await api("recover",{box:fresh});
+				if(!live())return;
+				if(!checked.ok||!checked.same)throw Error("加密文件未通过配置比对");
+				if(download)downloadJson(fresh,"Siri-LLM-backup-"+checked.time+".json");
+			}
+			const inspected=[];
+			for(const box of archive.read(localStorage,id)){
+				const info=await api("recover",{box});
+				if(!live())return;
+				inspected.push({box,info});
+			}
+			historyItems=inspected;
+			if(inspected.some(entry=>!entry.info.ok))throw Error("发现无法验证的版本，已暂停轮换");
+			if(fresh && !inspected[0]?.info.same){
+				archive.commit(localStorage,id,inspected,fresh);
+				const first=archive.read(localStorage,id)[0];
+				const info=await api("recover",{box:first});
+				if(!live())return;
+				if(!info.ok||!info.same)throw Error("写入后校验失败");
+				historyItems=[{box:first,info},...inspected.filter(x=>!x.info.same)].slice(0,3);
+			}
+		} catch {
+			if(live()){
+				historyError="无法核验全部浏览器副本。请检查空间和恢复码，另存加密文件后再更新。";
+				if(save||download)toast(historyError,"bad");
+			}
+		} finally {
+			if(ticket===sequence){checking=false;if(view)redrawProtection();}
+		}
+	}
+	const backupCopy = (download=false)=>checkCopies({save:true,download});
 	async function restoreCopy(box) {
 		if (hasDraft()||saving) return toast("请先保存或放弃草稿","bad");
 		const first=view.settingsVersion;
 		const info=await api("recover",{box});
-		if(!info.ok)return toast(info.error,"bad");
-		const detail=[new Date(info.time).toLocaleString(),...info.routes,
-			"将替换网页设置和网页密钥。仅恢复自己的文件，恢复后先核对服务地址。"].join("\n");
-		if (!await ask("恢复 "+info.count+" 项设置",detail,{confirm:"恢复",danger:true})) return;
-		if(view?.settingsVersion!==first) return toast("配置已变化，请重新确认","bad");
+		if (!info.ok) return toast(info.error,"bad");
+		const detail=[moment(info.time),info.provider+SEP+info.model,
+			...new Set([info.host,...info.routes].filter(Boolean)),
+			"确认后替换网页设置与网页密钥，保留原生参数。仅恢复自己的备份。"].join("\n");
+		if (!await ask("恢复 "+info.count+" 项设置",detail,{confirm:"确认恢复",danger:true}))return;
+		if(view?.settingsVersion!==first)return toast("配置已变化，请重新确认","bad");
 		await update("recover",{box,apply:true});
 	}
+	const securityCard=()=>{
+		const n=view.native, count=view.saved.length, ok=verified(), current=ok.some(x=>x.info.same);
+		const warning=n.unbound?"旧中转密钥缺少对应地址，已暂停使用。请在「模型」确认地址并重填或清除密钥。":
+			historyError || (missing()?"未读到网页配置。请先查看下方历史版本，确认模型和地址后恢复。":
+			checking?"正在核验加密副本…":
+			count&&!current?"当前网页设置尚无已核验副本，请先备份。":
+			current?"本浏览器已有匹配版本。升级前请另存加密文件和恢复码。":
+			n.ready?"当前使用原生配置。请另行保存原生参数和密钥。":"先完成模型配置，并保管好密钥。");
+		return card({title:"配置安全中心",action:linkButton("重新检查",async()=>{
+			await reloadStatus();if(view)await checkCopies();
+		})},list([
+			staticRow("原生对话",!n.enabled?"已关闭":!n.ready?"配置不完整":n.same?"与当前模型一致":"已配置其他方案",n.ready?"good":""),
+			staticRow("当前密钥",n.unbound?"待重新绑定":n.currentKey),
+			staticRow("网页设置",count?count+" 项":"未读到记录"),
+			staticRow("加密备份",checking?"核验中":historyError?"核验异常":current?"已核验 · 匹配当前配置":ok.length?"有其他版本":view.recovery.mode==="on"?"暂无副本":"未启用",historyError?"bad":current?"good":""),
+			staticRow("最近备份",ok.length?moment(ok[0].info.time):"—"),
+			staticRow("已验证版本",ok.length+" / 3")
+		]),foot(warning),missing()&&ok.length?actionRow(button({text:"检查并恢复最近版本",primary:true,onclick:()=>restoreCopy(ok[0].box)})):null);
+	};
+	const nativeCard=()=>{
+		const n=view.native;
+		return card({title:"原生配置",hint:"网页设置缺失时使用。以下仅核对参数，不代表已联网验证。"},
+			list([staticRow("默认服务",n.provider),staticRow("模型",n.model||"未填"),staticRow("服务主机",n.host||"未填"),
+				staticRow("接口格式",n.format||"—"),staticRow("原生密钥",n.credential?"已填写":"未填写"),
+				staticRow("读取异常时",n.fallback?"允许原生文字对话":"停止处理")]),
+			h("details",{},h("summary",{class:"row"},"核对并迁移原生参数"),
+				foot("在 Anywhere 原模块的 MITM 规则集参数中手动填写以下字段，保存后重新打开面板。密钥请从密码管理器填写。自定义服务商请使用加密备份。"),
+				list(n.fields.map(f=>staticRow(f.name,!f.overridden?"使用原生":f.aligned?"与原生一致":"网页覆盖"))),
+				foot("可将 FallbackOnError 设为 1，允许网页存储异常时单独使用原生对话配置。仅处理纯文字，请先核对服务地址。"),
+				n.take.length?actionRow(button({text:"改用相同的原生参数",onclick:async()=>{
+					if(await ask("移除相同的网页覆盖项",n.take.join("、")+"。保留其余设置和历史版本。",{confirm:"改用原生"}))await update("preferNative",{});
+				}})):null));
+	};
 	const recoveryCard=()=>{
 		const mode=view.recovery.mode, found=!!localCopy(), n=view.saved.length;
 		const file=h("input",{type:"file",accept:"application/json,.json",hidden:true,onchange:async()=>{
@@ -939,20 +1020,23 @@ export function client(boot) {
 			if (!code.value) code.value=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
 			code.hidden=false;code.select();
 		};
-		return card({title:"配置保护",hint:"独立加密备份包含网页填写的密钥、模型和开关。"},
+		return card({title:"加密备份与恢复",hint:"最多保留三个不同版本，包含网页填写的密钥、模型和开关。"},
 			list([staticRow("网页覆盖项",n?n+" 项":"未读到记录"),
 				staticRow("恢复码",mode==="on"?"已设置":mode==="invalid"?"格式不正确":"未设置"),
-				mode==="on"&&staticRow("浏览器副本",found?"已找到，恢复时验证":"未找到")]),
+				mode==="on"&&staticRow("浏览器副本",found?"已找到":"未找到")]),
 			!n?foot("升级后变空？先检查原模块、同名规则和旧备份。不要直接保存默认配置。"):null,
 			mode==="on"?[
 				file,actionRow(n?button({text:"下载加密备份",primary:true,onclick:()=>backupCopy(true)}):null,
 					button({text:"从文件恢复",onclick:()=>file.click()})),
-				found?actionRow(button({text:"恢复浏览器副本",onclick:()=>restoreCopy(localCopy())}),
-					linkButton("删除副本",async()=>{
-						if(await ask("删除浏览器副本","不会清除模块配置或已下载的文件。",{danger:true,confirm:"删除"})){
-							forgetCopy(view.recovery.id);renderOne("recovery");
-						}
-					})):null,
+				list(historyItems.map(({box,info},index)=>row(
+					grow(label(info.ok?info.provider+SEP+info.model:"此版本未通过校验"),
+						foot(info.ok?moment(info.time)+(info.same?" · 当前配置":""):"请检查原恢复码和文件。")),
+					info.ok && !checking ? linkButton("恢复版本 "+(index+1),()=>restoreCopy(box)):null,
+					info.ok && !checking ? linkButton("下载",()=>downloadJson(box,"Siri-LLM-"+info.time+".json")):null
+				))),
+				found&&!checking?actionRow(linkButton("清除浏览器历史版本",async()=>{
+					if(await ask("清除当前恢复码的全部历史版本","模块配置和已下载的文件保留。",{danger:true,confirm:"清除"}))forgetCopy(view.recovery.id);
+				})):null,
 				foot("每次保存后尝试在本浏览器保留密文。网站数据可能被清除，升级前请下载备份并单独保存恢复码。原生参数、方案和历史不在备份内。")
 			]:[
 				foot("已有备份时，请在 Anywhere 的原规则集参数 RecoveryKey 填回原恢复码，再重新打开面板。"),
@@ -1005,10 +1089,10 @@ export function client(boot) {
 		{ id: "models", label: "模型", glyph: "cpu", cards: ["model","test","scenes","image"] },
 		{ id: "prompts", label: "提示词", glyph: "text", cards: ["presets","dedicated","prompt:SystemPrompt", "prompt:ComposePrompt", "prompt:VisionPrompt"] },
 		{ id: "features", label: "接管", glyph: "toggle", cards: ["intro","feature:chat","feature:compose","feature:vision","feature:account"] },
-		{ id: "settings", label: "设置", glyph: "sliders", cards: ["recovery","diag","accountStatus","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
+		{ id: "settings", label: "设置", glyph: "sliders", cards: ["security","recovery","native","diag","accountStatus","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
 	];
 
-	const BUILDERS = {recovery:recoveryCard,recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,accountStatus:accountStatusCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
+	const BUILDERS = {security:securityCard,native:nativeCard,recovery:recoveryCard,recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,accountStatus:accountStatusCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
 
 	/** 按 id 生成一张卡片 */
 	const build = id => {
@@ -1129,7 +1213,7 @@ export function client(boot) {
 	async function save() {
 		if(saving || !view)return;
 		if (!view.saved.length && !await ask("没有读到原网页配置",localCopy() ?
-			"发现浏览器副本。建议取消，前往「设置 → 配置保护」恢复。继续保存会替换副本。" :
+			"发现浏览器副本。建议取消，前往「设置 → 配置安全中心」恢复。继续保存可能移除最早的版本。" :
 			"首次使用可继续。若刷新后变空，请先取消，检查原模块、配置方案和备份。",{confirm:"继续保存"})) return;
 		saving = true;
 		syncBar();
@@ -1149,7 +1233,7 @@ export function client(boot) {
 		syncBar();
 		toast(snapshot.EnableAccount==="1" ? "已保存，请重新进入系统设置里的千问页面" : "已保存");
 		await backupCopy();
-		refreshBalance();
+		if(view)refreshBalance();
 	}
 
 	function discard() {
@@ -1232,7 +1316,7 @@ export function client(boot) {
 	}
 
 	async function resetAll() {
-		if (!(await ask("恢复为" + source.name, "清掉面板设置和当前恢复码的浏览器副本，" + source.reset + "？\n自定义服务商会保留。", { confirm: "恢复", danger: true }))) return;
+		if (!(await ask("恢复为" + source.name, "清掉面板设置并保留历史备份，" + source.reset + "？\n自定义服务商会保留。", { confirm: "恢复", danger: true }))) return;
 		ui.savedResult=ui.testResult=ui.drawResult=null;
 		const result = await api("reset");
 		if (!result.ok) return toast(result.error, "bad");
@@ -1241,7 +1325,7 @@ export function client(boot) {
 		ui.promptMode = {};
 		renderAll();
 		syncBar();
-		forgetCopy(result.recovery.id);
+		await checkCopies();
 		toast("已恢复");
 	}
 
@@ -1415,6 +1499,7 @@ export function client(boot) {
 		view = result;
 		renderAll();
 		syncBar();
-		refreshBalance();
+		await checkCopies();
+		if(view && !missing()) refreshBalance();
 	})();
 }

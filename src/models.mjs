@@ -39,14 +39,14 @@ export function buildModelsRequest(source) {
  * @throws {UpstreamError} 状态码不是 2xx、内容不是 JSON、或上游返回了错误信息时
  */
 export function parseModels(status, body, contentType) {
-	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage(body)}`, status);
+	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage()}`, status);
 	let json;
 	try {
 		json = JSON.parse(body);
 	} catch {
 		throw notJsonError(status, body, contentType);
 	}
-	if (json?.error) throw new UpstreamError(`上游报错：${errorMessage(JSON.stringify(json))}`);
+	if (json?.error) throw new UpstreamError(`上游报错：${errorMessage()}`);
 	const list = Array.isArray(json) ? json : (json?.data ?? json?.models);
 	const ids = (Array.isArray(list) ? list : [])
 		.map(item => (typeof item === "string" ? item : (item?.id ?? item?.name)))

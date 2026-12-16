@@ -79,8 +79,8 @@ export const TEMPLATES = [
 	{ id: "nvidia", group: "常用服务", name: "NVIDIA NIM", format: "openai", url: "https://integrate.api.nvidia.com/v1", note: "" },
 	{ id: "huggingface", group: "常用服务", name: "Hugging Face", format: "openai", url: "https://router.huggingface.co/v1", note: "" },
 	{ id: "modelscope", group: "常用服务", name: "魔搭 ModelScope", format: "openai", url: "https://api-inference.modelscope.cn/v1", note: "国内" },
-	{ id: "ollama", group: "本机", name: "Ollama", format: "openai", url: "", note: "地址填 http://电脑的局域网地址:11434/v1，不需要密钥" },
-	{ id: "lmstudio", group: "本机", name: "LM Studio", format: "openai", url: "", note: "地址填 http://电脑的局域网地址:1234/v1，不需要密钥" },
+	{ id: "ollama", group: "本机", name: "Ollama", format: "openai", url: "", note: "请使用可信的 HTTPS 地址，路径以 /v1 结尾" },
+	{ id: "lmstudio", group: "本机", name: "LM Studio", format: "openai", url: "", note: "请使用可信的 HTTPS 地址，路径以 /v1 结尾" },
 ];
 
 export const customName = (id, field) => `Custom_${id}_${field}`;
@@ -220,7 +220,7 @@ export function resolveCustom(args, id) {
 	if (!profile.exists) return failed("找不到这个自定义服务商，可能已经删掉了。请在设置面板的「模型」页重新选一家。");
 	const azure = profile.format === "azure";
 	const target = azure ? normalizeAzureURL(profile.url) : { baseURL: normalizeRelayURL(profile.url), apiVersion: undefined };
-	if (!target?.baseURL) return failed(`${profile.name} 的地址没填，或不是以 http:// 或 https:// 开头。`);
+	if (!target?.baseURL) return failed(`${profile.name} 的地址未填写或无效，请使用 HTTPS 地址。`);
 	if (!profile.model) return failed(`${profile.name} 的${azure ? "部署名" : "模型名称"}没填。`);
 	const filled = value => (Object.keys(value).length > 0 ? value : undefined);
 	return {

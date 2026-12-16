@@ -129,6 +129,7 @@ for (const ext of ["amrs","amod"]) {
     const current=app.disk.get("SiriLLMSettings");
     assert.equal((await api("backup")).ok,false);
     native.RecoveryKey=randomBytes(32).toString("hex");
+    await api("state");
     const {box}=await api("backup");
     assert(box);
     assert(!JSON.stringify(box).includes(relay.RelayURL));
@@ -145,14 +146,21 @@ for (const ext of ["amrs","amod"]) {
     assert.equal((await api("backup")).ok,false);
     const original=native.RecoveryKey;
     native.RecoveryKey=randomBytes(32).toString("hex");
+    await api("state");
     assert.equal((await api("recover",{box,apply:true})).ok,false);
     native.RecoveryKey=original;
+    await api("state");
     const bad={...box,data:(box.data[0]==="A"?"B":"A")+box.data.slice(1)};
     assert.equal((await api("recover",{box:bad,apply:true})).ok,false);
-    assert.equal((await api("recover",{box})).ok,true);
+    const preview=await api("recover",{box});
+    assert(preview.ok);
+    assert.equal(preview.same,false);
+    assert.equal(preview.host,"demo.example");
+    assert.equal(preview.model,"fixture");
     assert.equal(app.disk.size,0);
     const restored=await api("recover",{box,apply:true});
     assert(restored.ok,restored.error);
+    assert.equal((await api("recover",{box})).same,true);
     assert.deepEqual(JSON.parse(app.disk.get("SiriLLMSettings")),JSON.parse(current));
     assert.equal(restored.values.RelayModel,"fixture");
     assert.equal(restored.values.EnableAccount,"0");
@@ -168,9 +176,34 @@ for (const ext of ["amrs","amod"]) {
     assert(!Object.hasOwn(c.values,"Custom_abc_Headers"));
     assert(!Object.hasOwn((await api("export")).data.values,"Custom_abc_Headers"));
     assert.equal((await api("save",{set:{Custom_abc_URL:"https://another.example/v1"}})).ok,false);
+    assert((await api("save",{set:{Custom_abc_Headers:"",Custom_abc_Body:'{"foo":"private"}'}})).ok);
+    assert.equal((await api("test",{values:{Custom_abc_URL:"https://new.example/v1"}})).ok,false);
     assert((await api("save",{set:{CustomIds:""}})).ok);
     await api("reset");
     assert.equal(app.disk.size,0);
+    Object.assign(native,relay);
+    const calls=app.calls.length;
+    assert.equal((await api("test")).ok,false);
+    assert.equal((await api("profile",{op:"save",name:"stale"})).ok,false);
+    assert.equal((await api("export")).ok,false);
+    assert.equal(app.disk.size,0);
+    assert.equal(app.calls.length,calls);
+    assert((await api("state")).native.ready);
+    const linked=await api("save",{set:{RelayKey:relay.RelayKey,EnableAccount:"1"}});
+    assert.equal(linked.native.same,true);
+    assert.equal(JSON.parse(app.disk.get("SiriLLMSettings")).RelayURL,relay.RelayURL);
+    native.RelayURL="https://new.example/v1";
+    assert.equal((await api("preferNative")).ok,false);
+    assert.equal((await api("state")).native.same,false);
+    assert.equal((await api("preferNative")).ok,false);
+    await ask(app);
+    assert(app.calls.at(-1).url.startsWith(relay.RelayURL+"/"));
+    native.RelayURL=relay.RelayURL;
+    await api("state");
+    const moved=await api("preferNative");
+    assert(moved.ok,moved.error);
+    assert.equal(moved.native.currentKey,"原生");
+    assert.deepEqual(JSON.parse(app.disk.get("SiriLLMSettings")),{EnableAccount:"1"});
     app.disk.set("SiriLLMSettings",backup);
     app.mem.clear();
     assert.equal((await ask(app)).content,"联通");
@@ -265,6 +298,10 @@ test("routes for writing, translation, thinking and voice",async()=>{
   assert.equal(app.calls.length,4);
   await ask(app,siriBody(user("继续")),"chat",first.frames[0].data["session.created"].id+"/responses");
   assert.equal(JSON.parse(app.calls.at(-1).body).model,"spoken");
+  const path=first.frames[0].data["session.created"].id+"/responses";
+  await ask(app,siriBody(user("切换到默认")),"chat",path);
+  await ask(app,siriBody(user("翻译这句话")),"chat",path);
+  assert.equal(JSON.parse(app.calls.at(-1).body).model,"translate");
 });
 test("fallback requires explicit opt-in, only one retry and no replay",async()=>{
   for(const [status,allow,n] of [[429,"1",2],[503,"0",1],[503,"1",2],[401,"1",1]]){
@@ -356,4 +393,60 @@ test("account display stays scoped and does not query balance for static names",
   assert.equal(app.calls.length,0);
   assert.equal(app.disk.size,0);
   assert(!JSON.stringify([...app.mem.values()]).includes("我的助手"));
+});
+
+for(const ext of ["amod","amrs"]) {
+  test(ext+" · native defaults survive total loss and avoid mixed relay credentials", async()=>{
+    const base={...relay};
+    const app=runtime(ext,base,()=>answer("OK"));
+    app.disk.set("SiriLLMSettings", JSON.stringify({RelayURL:"https://changed.example/v1",RelayModel:"changed"}));
+    await ask(app);
+    assert.equal(Object.fromEntries(app.calls.at(-1).headers).Authorization,undefined);
+    app.disk.set("SiriLLMSettings", JSON.stringify({RelayKey:"old-web-secret"}));
+    await ask(app);
+    assert.equal(app.calls.length,1);
+    app.disk.clear(); app.mem.clear();
+    await ask(app);
+    assert.equal(app.calls.length,2);
+    assert.equal(app.calls[1].url,relay.RelayURL+"/chat/completions");
+    assert.equal(JSON.parse(app.calls[1].body).model,relay.RelayModel);
+    assert.equal(Object.fromEntries(app.calls[1].headers).Authorization,"Bearer "+relay.RelayKey);
+  });
+
+  test(ext+" · corrupt storage requires opt-in for native text fallback and is never overwritten",async()=>{
+    const base={...relay,EnableChat:"1",EnableCompose:"1",EnableVision:"1"};
+    const app=runtime(ext,base,()=>answer("local-fallback"));
+    app.disk.set("SiriLLMSettings","{broken");
+    const send=(body,feature)=>app.send(root+"responses","POST",body,{"user-agent":AGENTS[feature]});
+    assert.equal((await send(siriBody(user("普通提问")),"chat")).status,502);
+    assert.equal(app.calls.length,0);
+    base.FallbackOnError="1";
+    assert.equal((await ask(app)).content,"local-fallback");
+    assert.equal((await send(composeBody(user("写作")),"compose")).status,503);
+    const photo={type:"image_url",image_url:{url:"data:image/jpeg;base64,QUJDRA=="}};
+    assert.equal((await send(visionBody([photo]),"vision")).status,503);
+    assert.equal((await send(siriBody([photo,...user("图片")]),"chat")).status,503);
+    assert.equal(app.calls.length,1);
+    assert.equal(app.disk.get("SiriLLMSettings"),"{broken");
+  });
+}
+
+
+test("HTTP 200, malformed JSON and SSE errors never echo upstream error details",async()=>{
+  for(const mock of [{data:{error:{message:relay.RelayKey}}},{raw:"<html>"+relay.RelayKey},
+      {raw:"data: "+relay.RelayKey},{raw:"data: "+JSON.stringify({type:"response.failed",response:{error:relay.RelayKey}})}]){
+    const app=runtime("amrs",relay,()=>mock);
+    const result=await ask(app);
+    assert(result.content);
+    assert(!JSON.stringify([result,app.logs,...app.mem.values()]).includes(relay.RelayKey));
+  }
+});
+
+test("HTTPS base URLs reject credentials, invalid ports and query parameters",async()=>{
+  const {normalizeRelayURL,normalizeAzureURL}=await import("../src/urls.mjs");
+  for(const url of ["https://user@host.example","https://host.example:70000","https://host.example/v1#foo","https://host.example/v1?key=demo"]){
+    assert.equal(normalizeRelayURL(url),"");
+    assert.equal(normalizeAzureURL(url),null);
+  }
+  assert.equal(normalizeAzureURL("https://host.example/openai?api-version=2024-10-21").apiVersion,"2024-10-21");
 });

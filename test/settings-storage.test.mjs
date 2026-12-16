@@ -1,3 +1,4 @@
+import {effectiveArgs} from "../src/native.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes, createHash} from "node:crypto";
@@ -57,11 +58,23 @@ test("encrypted recovery works after replacing both memory and disk scopes",t=>{
   saveSettings({set:openSettings(box).values});
   assert.deepEqual(readSettings(),config);
 });
-test("recovered web keys stay bound to the original relay endpoint",t=>{
+test("orphan relay keys never adopt a native endpoint",t=>{
   const params={RecoveryKey:randomBytes(32).toString("hex"),RelayURL:sample.RelayURL};
   scope(t,params);
   const box=sealSettings({RelayKey:sample.RelayKey});
   params.RelayURL="https://unrelated.example/v1";
-  assert.equal(openSettings(box).values.RelayURL,sample.RelayURL);
-  assert.equal(openSettings(sealSettings({RelayURL:sample.RelayURL})).values.RelayKey,"");
+  assert.equal(openSettings(box).values.RelayURL,"");
+  assert.equal(effectiveArgs(params,openSettings(box).values).RelayKey,"");
+});
+test("backup preserves inherited and explicitly cleared credentials separately",t=>{
+  const params={...sample,RecoveryKey:randomBytes(32).toString("hex")};
+  scope(t,params);
+  const restore=values=>openSettings(sealSettings(values)).values;
+  const inherited=restore({RelayURL:sample.RelayURL});
+  assert(!Object.hasOwn(inherited,"RelayKey"));
+  assert.equal(effectiveArgs(params,inherited).RelayKey,sample.RelayKey);
+  assert.equal(effectiveArgs({...params,RelayURL:"https://other.example/v1"},inherited).RelayKey,"");
+  const cleared=effectiveArgs(params,restore({RelayKey:""}));
+  assert.equal(cleared.RelayURL,sample.RelayURL);
+  assert.equal(cleared.RelayKey,"");
 });

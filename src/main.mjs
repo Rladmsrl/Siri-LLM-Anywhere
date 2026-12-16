@@ -9,7 +9,7 @@ import { complete, log } from "./log.mjs";
 
 import { FIX_HINT, PARAMS } from "./platform.mjs";
 import { recallConversation, rememberConversation } from "./session.mjs";
-import { loadArgs } from "./settings.mjs";
+import { conversationArgs } from "./settings.mjs";
 import { IMAGE_GONE, SIRI_VISION_MODEL_ID, buildComposeBody, buildSiriBody, buildSiriImageBody, deriveSummary, detectRequest, newSessionId, parseSiriRequest, sessionIdOf, stripImages, userText } from "./siri.mjs";
 import { recordPass, recordRequest } from "./state.mjs";
 import { noVisionText, visionSummary } from "./vision.mjs";
@@ -171,7 +171,7 @@ export async function run(input) {
 		complete(payload);
 	};
 	try {
-		const args = loadArgs();
+		const args = conversationArgs();
 
 		const request = readRequest(input?.body, input?.headers);
 		if (!request) {
@@ -181,6 +181,7 @@ export async function run(input) {
 		}
 
 		const { mode, contentKey, feature } = request;
+		if (args.storageFallback && (feature!=="chat" || mode!=="chat" || request.messages.some(m=>m.parts.some(p=>p.type!=="text")))) return finish({response:{status:503,headers:{},body:"Siri-LLM settings unavailable"}});
 		if (!isEnabled(args, feature)) {
 			log.info(`${FEATURE_NAMES[feature]}已在设置里关闭，原样放行`);
 			recordPass(feature);
@@ -194,7 +195,7 @@ export async function run(input) {
 		if(!current) return finish({});
 		const pick=route(args,feature,current,id);
 		let cfg=configured(args,pick.task,pick.provider==="default"?"":pick.provider);
-		let scope=identity(cfg,feature);
+		let scope=identity(cfg,args.storageFallback?"native-fallback":feature);
 		const cacheKey=session.id+":"+scope;
 		const previous=id?recallConversation(cacheKey):[];
 		let messages=[...previous,current];

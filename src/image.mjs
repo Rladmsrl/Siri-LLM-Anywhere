@@ -1,6 +1,6 @@
 import { fetch } from "./deps.mjs";
 import { secondsLeft } from "./budget.mjs";
-import { base64ToBytes, bytesToBase64, describeImage, randomHex } from "./bytes.mjs";
+import { base64ToBytes, bytesToBase64, describeImage } from "./bytes.mjs";
 import { IMAGE_HOST, IMAGE_PATH, USER_AGENT } from "./constants.mjs";
 import { headerOf } from "./headers.mjs";
 import { UpstreamError, endpoint, errorMessage, failureText, mergeHeaders, notJsonError } from "./llm.mjs";
@@ -65,17 +65,8 @@ function geminiImage(json) {
 		if (!part.thought && blob?.data) return { b64: blob.data };
 	}
 	const blocked = json.promptFeedback?.blockReason;
-	if (blocked) throw new UpstreamError(`上游拦截了这个描述（${blocked}），换个说法再试。`);
-	const said = parts
-		.filter(part => !part.thought && typeof part.text === "string")
-		.map(part => part.text)
-		.join(" ")
-		.replace(/\s+/g, " ")
-		.trim()
-		.slice(0, 120);
-	const reason = candidate?.finishReason;
-	if (reason && reason !== "STOP") throw new UpstreamError(`上游没有出图（${reason}）${said ? `：${said}` : "。"}`);
-	throw new UpstreamError(said ? `上游只回了文字，没有出图：${said}` : "上游没有返回图片。");
+	if (blocked) throw new UpstreamError("上游拦截了这个描述，换个说法再试。");
+	throw new UpstreamError("上游没有返回图片。");
 }
 
 /**
@@ -87,14 +78,14 @@ function geminiImage(json) {
  * @throws {UpstreamError} 状态码不是 2xx、返回里没有图片时
  */
 export function parseImageResponse(status, body, contentType) {
-	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage(body)}`, status);
+	if (status < 200 || status >= 300) throw new UpstreamError(`上游返回 ${status}：${errorMessage()}`, status);
 	let json;
 	try {
 		json = JSON.parse(body);
 	} catch {
 		throw notJsonError(status, body, contentType);
 	}
-	if (json.error) throw new UpstreamError(`上游报错：${errorMessage(JSON.stringify(json))}`);
+	if (json.error) throw new UpstreamError(`上游报错：${errorMessage()}`);
 	if (Array.isArray(json.candidates) || json.promptFeedback) return geminiImage(json);
 	// OpenAI 风格是 data[]；硅基流动等是 images[]
 	const item = json.data?.[0] ?? json.images?.[0];
@@ -170,7 +161,7 @@ export function inspectImage(bytes) {
  */
 export function publishImage(bytes) {
 	const info = inspectImage(bytes);
-	const id = randomHex(32);
+	const id = Anywhere.codec.hex.encode(Anywhere.crypto.randomBytes(16));
 	saveImage({ id, mime: info.mime, bytes });
 	return { url: `https://${IMAGE_HOST}${IMAGE_PATH}${id}.${info.ext}`, width: info.width, height: info.height };
 }

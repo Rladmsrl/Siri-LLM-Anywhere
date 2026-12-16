@@ -110,7 +110,7 @@ function resolveImage(args) {
 	const key = text(`${preset.arg}Key`).replace(/^Bearer\s+/i, "");
 	const baseURL = name === "relay" ? normalizeRelayURL(text("RelayURL")) : preset.baseURL;
 	const failed = error => ({ ok: false, error, label: preset.label });
-	if (!baseURL) return failed("画图用的中转地址（RelayURL）没填，或不是以 http:// 或 https:// 开头。");
+	if (!baseURL) return failed("画图用的中转地址（RelayURL）未填写或无效，请使用 HTTPS 地址。");
 	if (!model) return failed("画图的模型名称（ImageModel）没填。");
 	const gone = imagenGone(baseURL, model);
 	if (gone) return failed(gone);
@@ -130,7 +130,7 @@ function resolveCustomImage(args, id) {
 	if (!profile.exists) return failed("画图用的自定义服务商找不到了，可能已经删掉了。请在设置面板的「模型」页重新选。");
 	if (!["openai", "responses"].includes(profile.format)) return failed(`${profile.name} 的接口格式不能画图，画图要选 OpenAI 兼容或 OpenAI Responses 格式的服务商。`);
 	const baseURL = normalizeRelayURL(profile.url);
-	if (!baseURL) return failed(`${profile.name} 的地址没填，或不是以 http:// 或 https:// 开头。`);
+	if (!baseURL) return failed(`${profile.name} 的地址未填写或无效，请使用 HTTPS 地址。`);
 	const model = (args.ImageModel ?? "").trim();
 	if (!model) return failed("画图的模型名称（ImageModel）没填。");
 	const gone = imagenGone(baseURL, model);
@@ -172,7 +172,7 @@ function resolveBuiltin(name, text) {
 	let format = preset.format;
 	if (name === "relay") {
 		baseURL = normalizeRelayURL(text("RelayURL"));
-		if (!baseURL) return failed("中转地址（RelayURL）没填，或不是以 http:// 或 https:// 开头。");
+		if (!baseURL) return failed("中转地址（RelayURL）未填写或无效，请使用 HTTPS 地址。");
 		const raw = text("RelayFormat").toLowerCase() || "openai";
 		if (!["openai", "anthropic", "claude", "responses"].includes(raw)) return failed(`RelayFormat 只能填 openai、responses 或 anthropic，现在是「${raw}」。`);
 		format = raw === "claude" ? "anthropic" : raw;

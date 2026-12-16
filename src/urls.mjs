@@ -15,14 +15,20 @@ export const GEMINI_ROOT = "https://generativelanguage.googleapis.com/v1beta";
  */
 export const isGeminiURL = url => /^https:\/\/generativelanguage\.googleapis\.com(?:[/:?#]|$)/i.test(url.trim());
 
+// Keep validation in sync with the tunnel transport. Never accept credentials in a URL.
+export function isHttpsBase(url) {
+	const match = /^https:\/\/[a-z0-9.-]+(?::(\d{1,5}))?(?:\/[^\s\\?#\x00-\x1f]*)?$/i.exec(url);
+	return !!match && (!match[1] || (+match[1] > 0 && +match[1] <= 65535));
+}
+
 /**
- * 规范中转地址：必须以 http(s):// 开头；只写了域名时自动补 /v1。
+ * 规范中转地址：使用 HTTPS；只写了域名时自动补 /v1。
  * @param {string} raw 用户填写的地址
  * @returns {string} 规范后的地址；不合法时返回空字符串
  */
 export function normalizeRelayURL(raw) {
 	const url = raw.trim().replace(/\/+$/, "");
-	if (!/^https?:\/\/[^/\s]+/i.test(url)) return "";
+	if (!isHttpsBase(url)) return "";
 	return /^https?:\/\/[^/]+$/i.test(url) ? `${url}/v1` : url;
 }
 
@@ -37,8 +43,9 @@ export function normalizeAzureURL(raw) {
 	const text = raw.trim();
 	const cut = text.indexOf("?");
 	const head = (cut < 0 ? text : text.slice(0, cut)).replace(/\/+$/, "");
-	if (!/^https?:\/\/[^/\s]+/i.test(head)) return null;
+	if (!isHttpsBase(head)) return null;
 	const query = cut < 0 ? "" : text.slice(cut + 1);
+	if (query && !/^api-version=[a-z0-9._-]+$/i.test(query)) return null;
 	const version = /(?:^|&)api-version=([^&#\s]+)/i.exec(query)?.[1];
 	return { baseURL: head.replace(/\/openai(?:\/(?:deployments\/[^/]+(?:\/.*)?|v1(?:\/.*)?))?$/i, ""), apiVersion: version ?? DEFAULT_AZURE_VERSION };
 }

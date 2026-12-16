@@ -44,9 +44,7 @@ const SOURCES = {
  * @returns {string} 十六进制指纹
  */
 function fingerprint(key) {
-	let hash = 5381;
-	for (let i = 0; i < key.length; i++) hash = ((hash << 5) + hash + key.charCodeAt(i)) | 0;
-	return (hash >>> 0).toString(16);
+	return Anywhere.codec.hex.encode(Anywhere.crypto.sha256(Anywhere.codec.utf8.encode(key)));
 }
 
 /** 缓存的余额属于哪个账号：服务商 + 密钥指纹 */
