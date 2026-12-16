@@ -1,0 +1,88 @@
+import { Storage } from "./deps.mjs";
+
+
+/** 持久化键名：请求脚本写入，面板脚本读取（Surge 里不同脚本共享数据必须用同一个显式键名） */
+const KEY = "SiriLLM";
+export const CHUNK_CHARS = 720000;
+export const MAX_CHUNKS = 1;
+/** 请求记录最多留几条（设置面板的「最近请求」用） */
+export const KEEP_HISTORY = 20;
+
+/**
+ * 读取已保存的状态。
+ * @returns {{last?:object,test?:object,balance?:object,images?:{id:string,n:number}[],history?:object[],ok?:number,fail?:number,passed?:number}} 没有数据时是空对象
+ */
+export function readState() {
+	const state = Storage.getItem(KEY, {});
+	return state && typeof state === "object" ? state : {};
+}
+
+/**
+ * 合并写入状态。
+ * @param {object} patch 要更新的字段
+ */
+function patchState(patch) {
+	try { Storage.setItem(KEY, { ...readState(), ...patch }); } catch { /* optional stats */ }
+}
+
+/**
+ * 把一条记录放到请求记录的最前面，只留最近的 KEEP_HISTORY 条。
+ * @param {object[]|undefined} history 现有的记录
+ * @param {object} entry 新记录
+ * @returns {object[]} 新的记录列表
+ */
+const pushHistory = (history, entry) => [entry, ...(Array.isArray(history) ? history : [])].slice(0, KEEP_HISTORY);
+
+/**
+ * 记录一次请求的结果，并累加成功 / 失败次数。
+ * @param {{ok:boolean,kind:"text"|"image",feature?:"chat"|"compose"|"vision",provider?:string,label?:string,model?:string,ms:number,chars:number,error?:string}} result 本次结果
+ */
+export function recordRequest(result) {
+	const state = readState();
+	const entry = { ...result, t: Date.now(), error: result.ok ? undefined : "请求失败" };
+	patchState({
+		ok: (state.ok ?? 0) + (result.ok ? 1 : 0),
+		fail: (state.fail ?? 0) + (result.ok ? 0 : 1),
+		last: entry,
+		history: pushHistory(state.history, entry),
+	});
+}
+
+/**
+ * 记录一次「原样交给千问」：这一类功能在设置里关掉了。不计入成功 / 失败，只累加放行次数并留一条记录。
+ * @param {"chat"|"compose"|"vision"} feature 是哪一类功能的请求
+ */
+export function recordPass(feature) {
+	const state = readState();
+	patchState({ passed: (state.passed ?? 0) + 1, history: pushHistory(state.history, { pass: true, feature, t: Date.now() }) });
+}
+
+/**
+ * 记录一次「测试模型」的结果（不计入累计次数）。只存这几项，模型的回答不存。
+ * @param {{ok:boolean,ms:number,provider?:string,model?:string,error?:string}} result 测试结果
+ */
+export function recordTest({ ok, ms, provider, model, error }) {
+	patchState({ test: { ok, ms, provider, model, t: Date.now(), error: ok ? undefined : "测试失败" } });
+}
+
+/** 清除累计次数、放行次数、请求记录、最近一次请求和测试结果（余额缓存和已生成的图片不动） */
+export function resetStats() {
+	patchState({ ok: 0, fail: 0, passed: 0, last: undefined, test: undefined, history: undefined });
+}
+
+/**
+ * 保存余额查询结果，用于一段时间内不重复请求。
+ * @param {{id:string,text:string}} balance 余额文本与它属于哪个账号（服务商 + 密钥指纹）
+ */
+export function saveBalance(balance) {
+	patchState({ balance: { ...balance, t: Date.now() } });
+}
+
+export function saveImage({id, mime, b64}) {
+  if (b64.length > CHUNK_CHARS) throw new Error("图片超过 540 KB。");
+  Storage.setItem("image", {id, mime, b64, expires: Date.now() + 600000});
+}
+export function loadImage(id) {
+  const image = Storage.getItem("image");
+  return image?.id === id && image.expires > Date.now() ? image : null;
+}

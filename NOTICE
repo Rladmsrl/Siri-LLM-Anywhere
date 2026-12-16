@@ -1,0 +1,7 @@
+Siri-LLM Anywhere, unofficial port for NodePassProject/Anywhere.
+Derived from Siri-LLM 1.6.2, Copyright (c) 2026 baby (Yu9191), MIT.
+https://github.com/githubdulong/Script/tree/0269e9de4ee4ccc120a6fe1585b68e760e9c0c45/BabyBackup/siri-llm
+Upstream credits include Rabbit-Spec for conversation and image contributions.
+The protocol, providers and tests are adapted from that source. The runtime,
+storage, build, configuration and integration tests are specific to this port.
+The upstream proxy utility package @nsnanocat/util is not included.

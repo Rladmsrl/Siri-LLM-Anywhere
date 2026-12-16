@@ -1,0 +1,152 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {randomBytes} from "node:crypto";
+import {runtime,origin,aesGCM} from "./runtime.mjs";
+import {siriBody,visionBody,composeBody,AGENTS,joinDeltas,parseFrames,fakePng} from "./helpers.mjs";
+
+const root="https://prod-yabuli.qianwen.com/v1/sessions/";
+const panel=origin+"/siri-llm/";
+const relay={Provider:"relay",RelayURL:"https://demo.example/v1",RelayModel:"fixture",RelayKey:"example-dummy-only"};
+const answer=content=>({data:{choices:[{message:{role:"assistant",content}}]}});
+const user=text=>[{type:"text",text}];
+async function ask(app,body=siriBody(user("苹果")),feature="chat",path="responses") {
+  const r=await app.send(root+path,"POST",body,{"user-agent":AGENTS[feature],Authorization:"private-test",Cookie:"private-test"});
+  if (!r) return;
+  assert.equal(r.status,200);
+  assert.match(r.headers["Content-Type"],/^text\/event-stream/);
+  const frames=parseFrames(r.body);
+  assert.equal(frames.at(-1).event,"session.response.done");
+  return {frames, ...joinDeltas(frames).json};
+}
+
+test("identical standalone and embedded rules",()=>{
+  const mod=readFileSync("Siri-LLM.amod","utf8");
+  assert.ok(mod.startsWith("[Module]\n"));
+  assert.equal(mod.split("[MITM]\n")[1],readFileSync("Siri-LLM.amrs","utf8"));
+  assert.equal(runtime().scripts.length,4);
+  assert.equal(runtime().defaults.RelayKey,"");
+});
+
+for (const ext of ["amrs","amod"]) {
+  test(ext+" · chat, privacy and follow-up",async()=>{
+    const app=runtime(ext,relay,()=>answer("第一句"));
+    const first=await ask(app);
+    assert.equal(first.content,"第一句");
+    const id=first.frames[0].data["session.created"].id;
+    const next=await ask(app,siriBody(user("继续")),"chat",id+"/responses?x=1");
+    assert.equal(next.frames[0].event,"session.response.created");
+    const call=app.calls[1];
+    assert.equal(call.url,relay.RelayURL+"/chat/completions");
+    assert.equal(call.timeout,30000);
+    assert.equal(call.redirect,"manual");
+    assert.equal(Object.fromEntries(call.headers).Authorization,"Bearer "+relay.RelayKey);
+    assert(!JSON.stringify(call).includes("private-test"));
+    assert.deepEqual(JSON.parse(call.body).messages.slice(1).map(m=>m.content),["苹果","第一句","继续"]);
+    assert(!app.disk.size);
+  });
+
+  test(ext+" · panel encryption, save, model test, reboot, Siri and reset",async()=>{
+    const app=runtime(ext,{},()=>answer("联通"));
+    const redir=await app.send(origin+"/gateway/oauth/banned?foo=1");
+    assert.equal(redir.headers.Location,panel);
+    assert.equal((await app.send(panel,"GET","",{"sec-fetch-dest":"empty"})).status,403);
+    const html=await app.send(panel);
+    assert.equal(html.status,200);
+    const key=Buffer.from(html.body.match(/"token":"([a-f0-9]{64})"/)[1],"hex");
+    async function api(action,data={}) {
+      const nonce=randomBytes(12),iv=nonce.toString("hex");
+      const box=aesGCM.encrypt({key,nonce,plaintext:Buffer.from(JSON.stringify(data)),aad:Buffer.from(action)});
+      const request={iv,data:Buffer.concat([box.ciphertext,box.tag]).toString("base64")};
+      const send=origin=>app.send(panel+"api/"+action,"POST",request,{origin});
+      assert.equal((await send("https://other.example")).status,403);
+      const r=await send(origin);
+      assert.equal(r.status,200);
+      assert.equal((await send(origin)).status,401);
+      const out=JSON.parse(r.body);
+      const raw=aesGCM.decrypt({key,nonce:Buffer.from(out.iv,"hex"),ciphertext:Buffer.from(out.data,"base64"),tag:Buffer.from(out.tag,"base64"),aad:Buffer.from("reply:"+iv)}).toString();
+      assert(!raw.includes(relay.RelayKey));
+      return JSON.parse(raw);
+    }
+    assert.equal((await api("state")).config.ok,false);
+    const invalid=await api("save",{set:{RelayURL:"http://demo.example/v1"}});
+    assert.equal(invalid.ok,false);
+    assert.equal(app.disk.size,0);
+    assert((await api("save",{set:relay})).config.ok);
+    assert((await api("test")).ok);
+    assert.equal((await api("test",{values:{RelayURL:"https://changed.example/v1"}})).ok,false);
+    assert.equal(app.calls.length,1);
+    assert.equal((await api("state")).status.testOk,true);
+    assert.equal((await ask(app)).content,"联通");
+    assert.equal((await api("state")).stats.ok,1);
+    assert.equal(app.disk.size,1);
+    const backup=app.disk.get("SiriLLMSettings");
+    await api("reset");
+    assert.equal(app.disk.size,0);
+    app.disk.set("SiriLLMSettings",backup);
+    app.mem.clear();
+    assert.equal((await ask(app)).content,"联通");
+    assert.equal((await app.send(panel+"api/state","POST",{},{origin})).status,401);
+  });
+}
+
+test("other requests and disabled features pass through",async()=>{
+  const app=runtime("amrs",relay);
+  assert.equal(await ask(app,{}),undefined);
+  assert.equal(await ask(app,composeBody(user("写")),"compose"),undefined);
+  assert.equal(await app.send(origin+"/gateway/oauth2/me"),undefined);
+  assert.equal(await app.send(root+"responses","GET"),undefined);
+  assert.equal(await app.send(root+"responses/other","POST"),undefined);
+  assert.equal(app.calls.length,0);
+});
+test("HTTP errors stay local without echoing secrets",async()=>{
+  const app=runtime("amrs",relay,()=>({status:401,data:{error:{message:relay.RelayKey}}}));
+  const result=await ask(app);
+  assert.match(result.content,/401/);
+  assert(!JSON.stringify([result,app.logs,...app.mem.values()]).includes(relay.RelayKey));
+  assert.equal((await ask(runtime("amrs",{...relay,RelayURL:"http://demo.example"}))).content.includes("HTTPS"),true);
+});
+test("compose, vision, account and no photo retention",async()=>{
+  const app=runtime("amod",{...relay,EnableVision:"1",EnableCompose:"1",EnableAccount:"1"},()=>answer("测试文本"));
+  const compose=await ask(app,composeBody(user("写一封信")),"compose");
+  assert.equal(compose.body,"测试文本");
+  const vision=await ask(app,visionBody([{type:"image_url",image_url:{url:"data:image/jpeg;base64,QUJDRA=="}}]),"vision");
+  assert.equal(vision.content,"测试文本");
+  assert(app.calls[1].body.includes("QUJDRA=="));
+  assert(!JSON.stringify([...app.mem.values()]).includes("QUJDRA=="));
+  assert.match((await app.send(origin+"/gateway/oauth2/me")).body,/fixture/);
+});
+test("tool call, drawing and local image retrieval",async()=>{
+  const png=Buffer.from(fakePng(128,128));
+  const app=runtime("amod",{...relay,ImageProvider:"relay",ImageModel:"tiny"},r=>
+    r.url.endsWith("generations")?{data:{data:[{b64_json:png.toString("base64")}]}}:
+    {data:{choices:[{message:{tool_calls:[{id:"t",type:"function",function:{name:"generate_image",arguments:JSON.stringify({prompt:"cat",caption:"猫"})}}]}}]}}
+  );
+  const result=await ask(app,siriBody(user("画猫")));
+  const frame=result.frames.find(f=>f.event.endsWith("images[].added"));
+  assert.ok(frame,result.content);
+  const r=await app.send(frame.data[frame.event].image.url);
+  assert.deepEqual(Buffer.from(r.body),png);
+  assert.equal(app.calls.length,2);
+});
+for (const [format,path,data] of [
+  ["responses","responses",{output_text:"成功",output:[{type:"message",content:[{type:"output_text",text:"成功"}]}]}],
+  ["anthropic","messages",{content:[{type:"text",text:"成功"}]}]
+]) test("relay "+format,async()=>{
+  const app=runtime("amrs",{...relay,RelayFormat:format},()=>({data}));
+  assert.equal((await ask(app)).content,"成功");
+  assert.equal(app.calls[0].url,relay.RelayURL+"/"+path);
+});
+
+for (const [Provider,arg,host] of [
+  ["openai","OpenAI","api.openai.com"],["grok","Grok","api.x.ai"],
+  ["claude","Claude","api.anthropic.com"],["gemini","Gemini","generativelanguage.googleapis.com"],
+  ["deepseek","DeepSeek","api.deepseek.com"]
+]) test("provider adapter · "+Provider,async()=>{
+  const app=runtime("amod",{Provider,[arg+"Key"]:"only-for-tests",[arg+"Model"]:"test-model"},
+    ()=>Provider==="claude"?{data:{content:[{type:"text",text:"ok"}]}}:answer("ok"));
+  assert.equal((await ask(app)).content,"ok");
+  assert.equal(new URL(app.calls[0].url).host,host);
+  assert.equal(JSON.parse(app.calls[0].body).model,"test-model");
+  assert(JSON.stringify(app.calls[0].headers).includes("only-for-tests"));
+});
