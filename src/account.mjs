@@ -3,6 +3,7 @@ import { base64ToBytes } from "./bytes.mjs";
 import { resolveConfig } from "./config.mjs";
 import { isEnabled } from "./features.mjs";
 import { complete, log } from "./log.mjs";
+import { recordAccount } from "./state.mjs";
 import { loadArgs } from "./settings.mjs";
 
 /** 读不出账号 ID 时用的占位值 */
@@ -60,25 +61,36 @@ export function describeAccount(cfg, balance) {
 	return renderAccountName(cfg.accountText, { provider: cfg.label, model: cfg.model, balance }) || cfg.label;
 }
 
-/**
- * http-request 脚本入口：拦下 Siri 设置页取账号信息的请求，把账号名换成当前的模型名和余额。
- * 不会请求千问；出任何问题都原样放行。
- * @returns {Promise<void>} `$done` 被调用后结束
- */
+/** Only handle reads on the exact account path. Never swallow a profile update. */
 export async function run(input) {
+	const {method, body} = input;
+	if (method !== "GET" && method !== "POST") return;
 	try {
 		const args = loadArgs();
-
 		if (!isEnabled(args, "account")) {
-			log.info("设置页账号名已在设置里关闭，原样放行");
-			return complete({});
+			recordAccount(method, "disabled");
+			return;
+		}
+		if (method === "POST" && !/^\s*(?:\{\s*\})?\s*$/.test(body)) {
+			recordAccount(method, "passthrough");
+			return;
 		}
 		const cfg = resolveConfig(args);
-		const name = describeAccount(cfg, cfg.ok ? await getBalance(cfg) : undefined);
-		log.info(`账号信息：${name}`);
-		complete({ response: { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify({ id: accountId(input?.headers), name }) } });
-	} catch (error) {
-		log.error(error?.message ?? error);
-		complete({});
+		const balance = cfg.ok && cfg.accountText.includes("{balance}")
+			? await getBalance(cfg, {timeout: 2}) : undefined;
+		const name = describeAccount(cfg, balance);
+		complete({response:{
+			status: 200,
+			headers: {
+				"Content-Type": "application/json; charset=utf-8",
+				"Cache-Control": "private, no-store, max-age=0",
+				"Pragma": "no-cache",
+			},
+			body: JSON.stringify({id: accountId(input.headers), name}),
+		}});
+		recordAccount(method, "replied");
+	} catch {
+		recordAccount(method, "failed");
+		log.error("Account display failed");
 	}
 }

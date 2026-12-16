@@ -17,7 +17,7 @@ for (const [target,entry] of Object.entries({request:"main", account:"account", 
     entryPoints:["src/entry.mjs"], bundle:true, write:false, minify:true,
     platform:"browser", target:"es2022", format:"iife", globalName:"SiriLLM",
     alias:{target:"./src/" + entry + ".mjs"},
-    define:{__SIRI_LLM_VERSION__:JSON.stringify(version),METHOD:JSON.stringify(target === "request" ? "POST" : target === "web" ? "*" : "GET")},
+    define:{__SIRI_LLM_VERSION__:JSON.stringify(version),METHOD:JSON.stringify(target === "request" ? "POST" : target === "image" ? "GET" : "*")},
     footer:{js:"async function process(ctx) { await SiriLLM.handle(ctx); }"}
   });
   const source = outputFiles[0].text;

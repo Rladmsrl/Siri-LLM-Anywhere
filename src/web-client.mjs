@@ -687,7 +687,32 @@ export function client(boot) {
 
 	// ---------- 接管页 ----------
 
-	const introCard = () => h("div", { class: "intro" }, h("p", {}, "这里决定哪些请求交给你的模型。"), h("p", {}, "靠请求里的 User-Agent 认出是哪个功能发的。"), h("p", {}, "关掉的那一项，原样交给千问。"), h("p", {}, "默认只开启 Siri 对话，改完要点「保存」。"));
+	const introCard = () => h("div", { class: "intro" }, h("p", {}, "这里决定哪些请求交给你的模型。"), h("p", {}, "对话、撰写和识图按请求特征区分，账号名按账号接口识别。"), h("p", {}, "关掉的那一项，原样交给千问。"), h("p", {}, "默认只开启 Siri 对话，改完要点「保存」。"));
+
+	// Keep a saved preview distinct from the last local reply. Neither confirms an iOS redraw.
+	const accountDetails = () => {
+		const hit = view.status.accountRequest;
+		const enabled = saved("EnableAccount") === "1";
+		const result = {
+			replied: "已返回账号名",
+			disabled: "开关关闭，已放行",
+			passthrough: "带数据的 POST 已放行",
+			failed: "处理失败，已放行",
+		}[hit?.outcome];
+		const rows = [
+			staticRow("已保存开关", enabled ? "开启" : "关闭"),
+			enabled && staticRow("账号名预览", view.status.accountName),
+			staticRow("最近账号请求", hit ? hit.method + SEP + result : "本次未收到", hit?.outcome === "replied" ? "good" : ""),
+			hit && staticRow("请求时间", new Date(hit.t).toLocaleString()),
+		];
+		const hint = Object.hasOwn(draft, "EnableAccount") || Object.hasOwn(draft, "AccountText")
+			? "点「保存」后生效，预览使用已保存的设置。"
+			: !enabled ? "开启并保存后，再回到 iPhone「设置 → 千问」。"
+			: hit?.outcome === "replied" ? "本机已返回名称。若仍显示手机号，请核对请求时间。系统可能继续显示缓存的账号信息。"
+			: hit?.outcome === "passthrough" ? "为避免拦截账号修改，带数据的请求会交给千问。"
+			: "退出系统设置中的千问页面，再重新进入。若没有新记录，请检查是否有旧规则同时启用。";
+		return h("div", {}, list(rows), foot(hint), actionRow(linkButton("刷新账号状态", reloadStatus)));
+	};
 
 	/** 一类接管：开关 + 说明（做什么、打开会怎样、关闭会怎样）+ 识别依据。当前的状态那一条会高亮 */
 	const featureCard = item => {
@@ -706,6 +731,7 @@ export function client(boot) {
 				}),
 			),
 			h("div", { class: "explain" }, h("p", { class: "summary" }, item.summary), h("p", { class: "state" + (on ? " active" : "") }, item.on), h("p", { class: "state" + (on ? "" : " active") }, item.off)),
+			item.id === "account" ? accountDetails() : null,
 		);
 	};
 
@@ -725,7 +751,7 @@ export function client(boot) {
 			textRow({ title: "回答长度上限", name: "MaxTokens", placeholder: "不限制", numeric: true }),
 
 			textRow({title:"图片下载域名",name:"ImageHost",placeholder:"仅允许可信域名"}),
-			textRow({ title: "账号名", name: "AccountText", placeholder: "{model} · {balance}" }),
+			textRow({ title: "账号名", name: "AccountText", placeholder: "{model} · {balance}", onedit: () => renderOne("accountStatus") }),
 
 		];
 		return group(
@@ -826,6 +852,7 @@ export function client(boot) {
 		textRow({title:"输入单价",name:"PriceIn",placeholder:"美元 / 百万 Token"}),
 		textRow({title:"输出单价",name:"PriceOut",placeholder:"美元 / 百万 Token"})
 	],"仅按当前默认模型、已知输入与输出用量估算。不含绘图、缓存差价或其他模型。更换模型时请核对单价。");
+	const accountStatusCard=()=>card({title:"千问账号显示",hint:"在「接管」页开关，在下方「通用」里设置格式。"}, accountDetails());
 	const diagCard=()=>card({title:"运行诊断",action:linkButton("刷新",reloadStatus)},
 		list([staticRow("面板通信","已连接","good"),
 			staticRow("当前模型",view.config.model||"未配置"),
@@ -896,10 +923,10 @@ export function client(boot) {
 		{ id: "models", label: "模型", glyph: "cpu", cards: ["model","test","scenes","image"] },
 		{ id: "prompts", label: "提示词", glyph: "text", cards: ["presets","dedicated","prompt:SystemPrompt", "prompt:ComposePrompt", "prompt:VisionPrompt"] },
 		{ id: "features", label: "接管", glyph: "toggle", cards: ["intro","feature:chat","feature:compose","feature:vision","feature:account"] },
-		{ id: "settings", label: "设置", glyph: "sliders", cards: ["diag","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
+		{ id: "settings", label: "设置", glyph: "sliders", cards: ["diag","accountStatus","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
 	];
 
-	const BUILDERS = {recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
+	const BUILDERS = {recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,accountStatus:accountStatusCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
 
 	/** 按 id 生成一张卡片 */
 	const build = id => {
@@ -967,7 +994,7 @@ export function client(boot) {
 
 	/** 换到另一个页面。草稿不受影响 */
 	function go(id) {
-		if(id==="overview"||id==="settings")reloadStatus();
+		if(["overview","settings","features"].includes(id))reloadStatus();
 		ui.page = id;
 		renderChrome();
 		renderPage();
@@ -1034,7 +1061,7 @@ export function client(boot) {
 		ui.promptMode = {};
 		renderAll();
 		syncBar();
-		toast("已保存");
+		toast(snapshot.EnableAccount==="1" ? "已保存，请重新进入系统设置里的千问页面" : "已保存");
 		refreshBalance();
 	}
 
@@ -1053,7 +1080,7 @@ export function client(boot) {
 	function applyRuntime(result) {
 		if(!hasDraft()&&!saving) Object.assign(view,result);
 		else Object.assign(view, { host:result.host,week:result.week,cache:result.cache,capabilities:result.capabilities,status: result.status, config: result.config, stats: result.stats, history: result.history });
-		for (const id of ["hero","recent","stats","takeover","history","diag"]) renderOne(id);
+		for (const id of ["hero","recent","stats","takeover","history","diag","feature:account","accountStatus"]) renderOne(id);
 		chrome.header.replaceChildren(...headerKids());
 	}
 
@@ -1076,6 +1103,8 @@ export function client(boot) {
 		if (view) {
 			renderOne("hero");
 			renderOne("stats");
+			renderOne("feature:account");
+			renderOne("accountStatus");
 		}
 	}
 

@@ -98,6 +98,28 @@ for (const ext of ["amrs","amod"]) {
     assert.equal((await ask(app)).content,"联通");
     assert.equal((await api("state")).stats.ok,1);
     assert.equal(app.disk.size,1);
+    const me=origin+"/gateway/oauth2/me";
+    assert.equal(await app.send(me), undefined);
+    assert.equal((await api("state")).status.accountRequest.outcome, "disabled");
+    const enabled=await api("save",{set:{EnableAccount:"1",AccountText:"助手 · {model} · {balance}"}});
+    assert.equal(enabled.status.accountRequest,null);
+    assert.equal(enabled.status.accountName,"助手 · fixture");
+    assert.equal(enabled.values.EnableAccount,"1");
+    for(const [method,suffix,body] of [["GET","", ""],["GET","/?q=1",""],["POST","", ""],["POST","/",{}]]){
+      const reply=await app.send(me+suffix,method,body);
+      assert.equal(reply.status,200);
+      assert.match(reply.headers["Cache-Control"],/no-store/);
+      assert.equal(JSON.parse(reply.body).name, enabled.status.accountName);
+      const hit=(await api("state")).status.accountRequest;
+      assert.deepEqual(Object.keys(hit).sort(),["method","outcome","t"]);
+      assert.equal(hit.method,method);
+      assert.equal(hit.outcome,"replied");
+    }
+    assert.equal(await app.send(me,"POST",{name:"unchanged"}),undefined);
+    assert.equal((await api("state")).status.accountRequest.outcome,"passthrough");
+    assert.equal((await api("clear-stats")).status.accountRequest,null);
+    assert.equal((await api("save",{set:{EnableAccount:"0"}})).values.EnableAccount,"0");
+    assert.equal(await app.send(me),undefined);
     const backup=app.disk.get("SiriLLMSettings");
     assert((await api("clear",{target:"chats"})).ok);
     assert((await api("clear",{target:"image"})).ok);
@@ -285,3 +307,14 @@ for (const ext of ["amod", "amrs"]) {
     assert.equal(app.disk.get("SiriLLMSettings"), persisted);
   });
 }
+
+test("account display stays scoped and does not query balance for static names",async()=>{
+  const app=runtime("amod",{Provider:"deepseek",DeepSeekKey:"mock-only",EnableAccount:"1",AccountText:"我的助手"});
+  const me=origin+"/gateway/oauth2/me";
+  for(const method of ["OPTIONS","PUT","DELETE","PATCH","HEAD"])assert.equal(await app.send(me,method),undefined);
+  for(const path of [me+"x",me+"/other",me+"//",me.replace("qianwen.com","qianwen.com.example")])assert.equal(await app.send(path),undefined);
+  assert.equal(JSON.parse((await app.send(me.replace(".com/",".com:443/")+"?v=1")).body).name,"我的助手");
+  assert.equal(app.calls.length,0);
+  assert.equal(app.disk.size,0);
+  assert(!JSON.stringify([...app.mem.values()]).includes("我的助手"));
+});

@@ -17,7 +17,7 @@ import { describeEntry, describeTest } from "./panel.mjs";
 import { DEFAULT_PROVIDER, PROVIDERS, resolveProviderName } from "./providers.mjs";
 import { clearSettings, loadArgs, readSettings, saveSettings } from "./settings.mjs";
 import { isSettingName, normalizeValues } from "./settings-rules.mjs";
-import { readState, recordTest, resetStats } from "./state.mjs";
+import { clearAccountStatus, readState, recordTest, resetStats } from "./state.mjs";
 import { testModel } from "./test-model.mjs";
 import { DEFAULT_VISION_PROMPT } from "./vision.mjs";
 
@@ -170,6 +170,7 @@ export function buildView() {
 			balance: balance ?? null,
 			balanceSupported: cfg.ok && supportsBalance(cfg),
 			accountName: describeAccount(cfg, balance),
+			accountRequest: state.account ?? null,
 		},
 	};
 }
@@ -228,6 +229,7 @@ function save({ set = {}, remove = [] }) {
 	for(const task of Object.keys(tasks)) if(next[task+"Route"]?.startsWith("custom:")&&!parseIds(next.CustomIds).includes(next[task+"Route"].slice(7))) throw new ApiError("请重新选择"+tasks[task]+"服务");
 	if(Object.hasOwn(values,"RelayURL")&&values.RelayURL!==base.RelayURL&&!Object.hasOwn(values,"RelayKey")&&!current.RelayKey)values.RelayKey="";
 	saveSettings({ set: values, remove });
+	if (Object.keys(changes).some(k => /^(EnableAccount|AccountText|Provider)$|(?:Key|Model|URL|Name)$/.test(k))) clearAccountStatus();
 	if(next.KeepDays!=="1")Storage.removeItem("days");
 	if(Object.keys(values).some(k=>/URL$|Key$|Model$|Provider$|Route$|Headers$|Format$/.test(k))||remove.length)clearChat();
 	return buildView();
@@ -362,7 +364,7 @@ const ACTIONS = {
 	balance,
 	/** 清掉面板里保存的设置，改回用模块参数（自定义服务商没有模块参数可退，保留） */
 	reset: () => {
-		clearSettings({ keepCustom: true });clearChat();Storage.removeItem("days");
+		clearSettings({ keepCustom: true });clearAccountStatus();clearChat();Storage.removeItem("days");
 		return buildView();
 	},
 	/** 清除累计次数、最近一次请求和测试结果 */

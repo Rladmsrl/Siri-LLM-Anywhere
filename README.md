@@ -4,9 +4,9 @@
 
 基于 [baby 的 Siri-LLM 1.6.2](https://github.com/githubdulong/Script/tree/0269e9de4ee4ccc120a6fe1585b68e760e9c0c45/BabyBackup/siri-llm) 移植。非官方项目，与 Apple、千问及 Anywhere 团队无隶属关系。
 
-**v0.2.0-beta.1 公开测试版** · iPhone 已验证前置样例的固定文字回包。本版通过了模拟接口和浏览器测试，真实模型、面板、续聊和多媒体功能仍需真机验证。需要 iOS 已有千问集成，且能通过 Siri「问千问」。普通 Siri 系统指令不受影响。
+**v0.2.0-beta.2 公开测试版** · iPhone 已验证前置样例的固定文字回包。本版通过了模拟接口和浏览器测试，真实模型、面板、续聊和多媒体功能仍需真机验证。需要 iOS 已有千问集成，且能通过 Siri「问千问」。普通 Siri 系统指令不受影响。
 
-## 从 v0.1.0 升级
+## 从早期版本升级
 
 **已经订阅本仓库 main 的用户，请在 Anywhere 里直接刷新原订阅，保留原来的条目。** 模块在「模块」里刷新，独立规则集在「MITM」里刷新。更新后重新打开面板，先核对服务地址和模型，再点「测试已保存配置」。测试会使用已保存的密钥并可能产生费用。
 
@@ -31,7 +31,7 @@ https://raw.githubusercontent.com/Rladmsrl/Siri-LLM-Anywhere/main/Siri-LLM.amod
 https://raw.githubusercontent.com/Rladmsrl/Siri-LLM-Anywhere/main/Siri-LLM.amrs
 ```
 
-以上订阅跟随 main，可能包含测试版。也可以下载 [v0.2.0-beta.1 发布包](https://github.com/Rladmsrl/Siri-LLM-Anywhere/releases/tag/v0.2.0-beta.1)，在 iPhone「文件」里解压，按下面的步骤手动安装。
+以上订阅跟随 main，可能包含测试版。也可以下载 [v0.2.0-beta.2 发布包](https://github.com/Rladmsrl/Siri-LLM-Anywhere/releases/tag/v0.2.0-beta.2)，在 iPhone「文件」里解压，按下面的步骤手动安装。
 
 - 推荐在 Anywhere → 模块 → 更多（···）→ 导入模块，选择 Siri-LLM.amod，启用模块和其中的 MITM 规则集。模块附带五家服务商的 API 域名分流规则，请按需分配策略并检查是否影响其他应用。
 - 已有自己的分流配置时，可改用 Anywhere → MITM → 更多（···）→ 导入规则集，选择 Siri-LLM.amrs。它包含同一套重写和面板。
@@ -67,6 +67,13 @@ https://raw.githubusercontent.com/Rladmsrl/Siri-LLM-Anywhere/main/Siri-LLM.amrs
 | 画图 | 默认关闭。在「模型」里选择绘图服务及模型，对话模型需支持工具调用。优先要求服务返回 base64 图片。若只返回 URL，需在 Anywhere 参数 ImageHost 指定可信图片主机名，不带协议和路径。只保留最近一张生成图，原图上限 720,000 字节，10 分钟后不再提供。 |
 | 账号名显示 | 默认关闭，可在「接管」中开启。余额查询仅适用于支持的服务商。 |
 | 网络 | 由 Anywhere 分流，要求 HTTPS，不跟随重定向。单次请求空闲超时最多 30 秒，长推理和绘图可能超时。脚本拿到完整回答后一次返回。 |
+
+## 账号仍显示手机号时
+
+1. 在面板「接管」开启「设置页账号名」并保存。查看「已保存开关」和「账号名预览」。如需自定义，在「设置 → 通用 → 账号名」填写短名称后保存。
+2. 退出 iPhone 系统设置中的千问页面，重新进入。再回面板「接管」点「刷新账号状态」，核对最近账号请求的时间。这个按钮只读本地记录，无法让系统重新请求账号。
+3. 如果显示「本次未收到」，本次隧道内尚未记录匹配的请求，或刚修改过相关设置。请确认模块版本、MITM 开关和有无同域名的旧规则。若显示「已返回账号名」，表示脚本已返回本地名称，无法确认 iOS 是否使用了它。已缓存的手机号可能仍被显示。带业务数据的 POST 会放行。
+4. 诊断只在隧道内存保留最近一次账号请求的方法、时间和结果。重启隧道或清除统计会清空记录。排查只需提供状态文字，切勿发送手机号、请求头或令牌。功能只影响本机显示，不改动真实账号。
 
 ## 隐私和排错
 

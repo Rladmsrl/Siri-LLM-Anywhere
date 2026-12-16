@@ -68,9 +68,16 @@ export function recordTest({ ok, ms, provider, model, scope, error }) {
 }
 
 /** 清除累计次数、放行次数、请求记录、最近一次请求和测试结果（余额缓存和已生成的图片不动） */
+// Only the last result is kept in tunnel memory, separate from chat statistics.
+export function recordAccount(method, outcome) {
+  patchState({account:{method, outcome, t:Date.now()}});
+}
+export function clearAccountStatus() {
+  if(readState().account) patchState({account:undefined});
+}
 export function resetStats() {
 	Storage.removeItem("days");
-	patchState({ ok: 0, fail: 0, passed: 0, last: undefined, test: undefined, history: undefined });
+	patchState({ ok: 0, fail: 0, passed: 0, account: undefined, last: undefined, test: undefined, history: undefined });
 }
 
 /**
