@@ -213,13 +213,15 @@ export function resolveConfig(args) {
 	if (!base.ok) return base;
 
 	const image = resolveImage(args);
+	let dedicated;
+	try { dedicated = JSON.parse(text("ModelPrompts") || "{}")[JSON.stringify([base.provider,base.model])]; } catch {}
 	const maxTokens = Number.parseInt(text("MaxTokens"), 10);
 	return {
 		...base,
 		maxTokens: maxTokens > 0 ? maxTokens : undefined,
 		timeout: Math.min(TIMEOUT.max, Math.max(TIMEOUT.min, Number.parseInt(text("Timeout"), 10) || TIMEOUT.default)),
 		policy: text("Policy") || undefined,
-		system: text("SystemPrompt") || defaultSystemPrompt(image?.ok === true),
+		system: (typeof dedicated==="string" && dedicated.trim()) || text("SystemPrompt") || defaultSystemPrompt(image?.ok === true),
 		composePrompt: text("ComposePrompt") || DEFAULT_COMPOSE_PROMPT,
 		visionPrompt: text("VisionPrompt") || DEFAULT_VISION_PROMPT,
 		image,

@@ -169,8 +169,10 @@ export function client(boot) {
 	 * @param {string} name 设置项名称
 	 * @param {string} value 现在填的文字
 	 */
-	const edit = (name, value) => {
-		if (isSecret(name) ? value === "" : value === saved(name)) delete draft[name];
+	const edit = (name, value, clear=false) => {
+		if(ui.testResult){ui.testResult=null;renderOne("test");}
+		ui.drawResult=null;ui.revision=(ui.revision||0)+1;
+		if (!clear && (isSecret(name) ? value === "" : value === saved(name))) delete draft[name];
 		else draft[name] = value;
 		syncBar();
 	};
@@ -264,7 +266,7 @@ export function client(boot) {
 		if (info) hint = "已填写" + (info.hint ? " " + info.hint : "");
 		if (clearing) hint = "保存后会清除";
 		const input = h("input", {
-			type: "text",
+			type: "password",
 			class: "secret",
 			value: Object.hasOwn(draft, name) ? draft[name] : "",
 			placeholder: hint,
@@ -287,8 +289,7 @@ export function client(boot) {
 						small: true,
 						danger: true,
 						onclick: () => {
-							draft[keyName(item)] = "";
-							syncBar();
+							edit(keyName(item),"",true);
 							renderOne(cardId);
 						},
 					}),
@@ -366,58 +367,74 @@ export function client(boot) {
 
 	/** 测试结果（概览和模型页共用） */
 	const testResultRow = result => {
-		const meta = [result.ok ? "成功" : "失败", result.ms === undefined ? "" : seconds(result.ms), result.label ? result.label + SEP + result.model : ""].filter(Boolean).join(SEP);
+		const meta = [result.draft?"草稿":"已保存配置",result.ok ? "成功" : "失败", result.ms === undefined ? "" : seconds(result.ms), result.label ? result.label + SEP + result.model : ""].filter(Boolean).join(SEP);
 		return resultRow({ ok: result.ok, meta, body: result.ok ? result.reply || "（模型没有返回内容）" : result.error });
-	};
-
-	const heroCard = () => {
-		const { config, status } = view;
-		const item = savedProvider();
-		const key = view.secrets[keyName(item)];
-		const blank = item.relay ? "未填写（中转可以不填）" : item.custom ? "未填写（可以不填）" : "未填写";
-		const rows = item.missing ? [] : [staticRow("密钥", key ? "已填写" + (key.hint ? " " + key.hint : "") : blank, key || keyOptional(item) ? "" : "bad")];
-		if (status.balanceSupported) rows.push(row(label("余额"), h("span", { class: "value" }, ui.balanceBusy ? "查询中……" : status.balance || "查不到"), linkButton("刷新", refreshBalance)));
-		rows.push(staticRow("设置页账号名", status.accountName));
-		rows.push(staticRow("绘图", config.image ? (config.image.ok ? config.image.label + SEP + config.image.model : config.image.error) : "未启用", config.image && !config.image.ok ? "bad" : ""));
-		if (status.test) rows.push(staticRow("最近测试", status.test, status.testOk ? "good" : "bad"));
-		return card(
-			{},
-			h("div", { class: "hero" }, modelChip(item, config), grow(h("p", { class: "eyebrow" }, config.label || "还没选好服务商"), h("p", { class: "big" }, config.model || "没有模型")), badge(config.ok ? "已就绪" : "未配置", config.ok ? "good" : "bad")),
-			config.ok ? null : h("div", { class: "banner bad" }, icon("alert", 18), h("span", {}, config.error)),
-			list(rows),
-			actionRow(button({ text: "测试连接", primary: true, busy: ui.testBusy, onclick: runTest }), button({ text: "模型设置", onclick: () => go("models") })),
-			ui.testBusy ? wait("正在等待模型回答，最多 50 秒。") : ui.testResult ? testResultRow(ui.testResult) : null,
-		);
 	};
 
 	const tile = (name, value, note, extra) => h("div", { class: "tile" }, h("p", { class: "k" }, name), h("p", { class: "v" }, value), extra || null, h("p", { class: "s" }, note));
 
-	const statsCard = () => {
-		const { stats, status } = view;
-		const rate = stats.rate;
-		return card(
-			{ title: "数据" },
-			h(
-				"div",
-				{ class: "stats" },
-				tile("成功率", rate === null ? "—" : rate + "%", stats.total ? "成功 " + stats.ok + " 次" + SEP + "失败 " + stats.fail + " 次" : "还没有请求", rate === null ? null : meter(rate, rate >= 90 ? "good" : rate >= 60 ? "warn" : "bad")),
-				tile("请求", String(stats.total), "原样交给千问 " + stats.passed + " 次"),
-				tile("余额", status.balance || "—", status.balanceSupported ? "在上面可以刷新" : "这家服务商查不了"),
-				tile("平均耗时", stats.average || "—", "最近成功的请求"),
-			),
-		);
+		const hasDraft=()=>Object.keys(draft).length>0;
+	const chatOn=()=>view.features.some(f=>f.id==="chat"&&f.enabled);
+	const heroCard=()=>{
+		const {config,status,host}=view;
+		const recent=view.history.find(e=>e.feature==="chat");
+		const ready=config.ok;
+		const tested=status.testOk===true;
+		const label= !ready?"待配置":tested?"连接成功":status.testOk===false?"测试失败":"待测试";
+		const summary=!ready ? config.error : !chatOn()?"当前由千问回答，前往「接管」开启 Siri 对话。":
+			!recent?"对 Siri 说「问千问，为什么会有彩虹？」然后回到这里查看结果。":null;
+		return card({},
+			h("div",{class:"hero"},modelChip(savedProvider(),config),
+				grow(h("p",{class:"eyebrow"},ready?config.label+" · 当前配置":"首次设置"),
+				h("p",{class:"big"},ready?config.model:"选择对话模型")),
+				badge(label,tested?"good":status.testOk===false?"bad":"")),
+			summary?foot(summary):null,
+			list([host&&staticRow("服务地址",host),status.test&&staticRow("连接测试",status.test,status.testOk?"good":"bad"),
+			status.balanceSupported&&row(h("span",{class:"label"},"余额"),grow(status.balance||"暂无"),linkButton("刷新",refreshBalance))]),
+			actionRow(button({text:ready?"测试已保存配置":"去配置模型",primary:true,busy:ui.testBusy,onclick:ready?()=>runTest(true):()=>go("models")}),
+				ready?button({text:"模型设置",onclick:()=>go("models")}):null),
+			ui.testBusy?wait("正在测试连接…"):ui.savedResult?testResultRow(ui.savedResult):null,
+			hasDraft()?foot("有未保存的修改。Siri 仍使用上方配置。"):null);
+	};
+	const recentCard=()=>{
+		const last=view.history.find(e=>e.feature==="chat");
+		return card({title:"最近一次 Siri 请求",action:linkButton("刷新",reloadStatus)},
+			last?list([logRow(last),last.host&&staticRow("实际服务",last.host),last.backup&&staticRow("已用备用模型",String(last.primaryCode)),last.tokens!=null&&staticRow("Token 用量",String(last.tokens))]):
+			foot("本次连接尚未记录到 Siri 对话。若已经提问，请检查 MITM 开关、证书和同域名规则。"));
+	};
+	const statsCard=()=>{
+		const s=view.stats;
+		const latest=view.history.filter(x=>!x.pass);
+		const map=new Map();
+		for(const item of latest){
+			const k=[item.label,item.model].filter(Boolean).join(" · ")||"未配置";
+			const a=map.get(k)||{ms:0,n:0};
+			a.ms+=item.ms||0;a.n++;map.set(k,a);
+		}
+		const today=view.week.at(-1);
+		const top=Math.max(1,...view.week.map(x=>x.count));
+		return card({title:"使用统计",hint:"当前隧道 · 不含连接测试"},
+			h("div",{class:"stats"},tile("处理请求",s.total+" 次","放行 "+s.passed+" 次"),
+			tile("成功率",s.rate===null?"—":s.rate+"%",s.ok+" 成功 · "+s.fail+" 失败")),
+			s.total?list([staticRow("平均耗时",s.average||"—"),...Array.from(map,([name,a])=>staticRow(name,a.n+" 次 · "+Math.round(100*a.n/latest.length)+"% · "+seconds(a.ms/a.n))) ]):null,
+			latest.length?foot("平均耗时取最近 20 条记录中的成功请求。各模型占比与均耗时包含失败请求。"):null,
+			today?h("div",{class:"week"},view.week.map(d=>h("div",{},h("b",{},d.count),svg("svg",{width:20,height:44},svg("rect",{x:1,y:44-42*d.count/top,width:18,height:42*d.count/top,rx:4,fill:"currentColor"})),h("span",{},d.date.slice(5))))):null,
+			today?list([staticRow("今日调用",today.count+" 次 · 成功 "+today.ok),
+				staticRow("已知 Token",today.metered?today.tokens+" · "+today.metered+" 次":"暂无用量"),
+				staticRow("今日估算",today.priced?"$"+today.cost.toFixed(6)+" · "+today.priced+" 次":"未计价")]):
+			foot("设置中可开启本地七日汇总。"));
 	};
 
 	const takeoverCard = () =>
 		card(
 			{ title: "接管状态", action: linkButton("管理", () => go("features")) },
-			list(view.features.map(item => row(chip(FEATURE_ICON[item.id], item.enabled ? "" : "muted"), grow(label(item.name)), badge(item.enabled ? "已开启" : "已关闭", item.enabled ? "good" : "")))),
+			list(view.features.map(item => row(chip(FEATURE_ICON[item.id], item.enabled ? "" : "muted"), grow(label(item.name)), badge(item.enabled ? "已开启" : "交给千问", item.enabled ? "good" : "")))),
 		);
 
 	const logRow = entry => {
 		const tone = entry.pass ? "muted" : entry.ok ? "good" : "bad";
-		const name = featureName(entry.feature) + (entry.kind === "image" ? SEP + "绘图" : "");
-		const detail = entry.pass ? [entry.when, "原样交给千问"] : [entry.when, entry.seconds, entry.chars ? entry.chars + " 字" : "", entry.model];
+		const name = (entry.backup?"备用 · ":"")+featureName(entry.feature) + (entry.kind === "image" ? SEP + "绘图" : "");
+		const detail = entry.pass ? [entry.when, "原样交给千问"] : [entry.when, entry.seconds, entry.chars ? entry.chars + " 字" : "", entry.model,entry.host,entry.tokens==null?"":entry.tokens+" tokens"];
 		return h(
 			"div",
 			{ class: "row log" },
@@ -522,7 +539,8 @@ export function client(boot) {
 					after: () => {},
 				}),
 				textRow({ title: "User-Agent", name: field("UserAgent"), placeholder: view.defaults.userAgent }),
-				areaRow({ title: "额外请求头", hint: "一行一个「名称: 值」，值只能是英文。", value: val(field("Headers")), placeholder: "HTTP-Referer: https://example.com\nX-Title: Siri", rows: 3, oninput: event => edit(field("Headers"), event.target.value) }),
+				areaRow({ title: "额外请求头", hint: view.secrets[field("Headers")] ? (draft[field("Headers")] === "" ? "保存后清除" : "已填写，留空沿用。输入新内容会整体替换。") : "每行一个请求头，值只能是英文。", value: val(field("Headers")), placeholder: "HTTP-Referer: https://example.com\nX-Title: Siri", rows: 3, oninput: event => edit(field("Headers"), event.target.value) }),
+				view.secrets[field("Headers")] && actionRow(linkButton("清除额外请求头",()=>{edit(field("Headers"),"",true);renderOne("model");})),
 				areaRow({ title: "额外请求体参数", hint: "写成 JSON 对象，会合并进每次请求，同名的以这里为准。\n推理模型想关掉思考，一般在这里加一个参数，具体看服务商的文档。", value: val(field("Body")), placeholder: '{"enable_thinking": false}', rows: 3, oninput: event => edit(field("Body"), event.target.value) }),
 			);
 			if (item.format === "openai" || item.format === "azure") {
@@ -579,8 +597,8 @@ export function client(boot) {
 			{ title: "测试连接", hint: "直接试用上方未保存的设置。" },
 			list([
 				areaRow({ value: ui.testText, placeholder: "问点什么，不填就问「只回复：pong」", rows: 2, oninput: event => (ui.testText = event.target.value) }),
-				actionRow(button({ text: "发送测试", primary: true, busy: ui.testBusy, onclick: runTest })),
-				ui.testBusy ? wait("正在等待模型回答，最多 50 秒。") : ui.testResult ? testResultRow(ui.testResult) : null,
+				actionRow(button({ text: "发送测试", primary: true, busy: ui.testBusy, onclick: ()=>runTest(false) })),
+				ui.testBusy ? wait("正在等待回答，单次空闲上限 30 秒。") : ui.testResult ? testResultRow(ui.testResult) : null,
 			]),
 			foot("会带上 Siri 对话的系统提示词。"),
 		);
@@ -594,7 +612,7 @@ export function client(boot) {
 			if (item.id !== chat.id) rows.push(secretRow("密钥", item), clearKeyRow(item, "image"));
 			rows.push(areaRow({ value: ui.drawText, placeholder: "画什么，不填就画一只小企鹅", rows: 2, oninput: event => (ui.drawText = event.target.value) }));
 			rows.push(actionRow(button({ text: "画一张试试", primary: true, busy: ui.drawBusy, onclick: runDraw })));
-			if (ui.drawBusy) rows.push(wait("正在等待画图，最多 55 秒。"));
+			if (ui.drawBusy) rows.push(wait("正在等待画图，单次空闲上限 30 秒。"));
 			else if (ui.drawResult) {
 				const result = ui.drawResult;
 				const meta = [result.ok ? "成功" : "失败", result.ms === undefined ? "" : seconds(result.ms), result.label ? result.label + SEP + result.model : "", result.ok ? result.width + "×" + result.height + SEP + Math.round(result.size / 1024) + " KB" : ""].filter(Boolean).join(SEP);
@@ -669,7 +687,7 @@ export function client(boot) {
 
 	// ---------- 接管页 ----------
 
-	const introCard = () => h("div", { class: "intro" }, h("p", {}, "这里决定哪些请求交给你的模型。"), h("p", {}, "靠请求里的 User-Agent 认出是哪个功能发的。"), h("p", {}, "关掉的那一项，原样交给千问。"), h("p", {}, "默认全部打开，改完要点「保存」。"));
+	const introCard = () => h("div", { class: "intro" }, h("p", {}, "这里决定哪些请求交给你的模型。"), h("p", {}, "靠请求里的 User-Agent 认出是哪个功能发的。"), h("p", {}, "关掉的那一项，原样交给千问。"), h("p", {}, "默认只开启 Siri 对话，改完要点「保存」。"));
 
 	/** 一类接管：开关 + 说明（做什么、打开会怎样、关闭会怎样）+ 识别依据。当前的状态那一条会高亮 */
 	const featureCard = item => {
@@ -706,6 +724,7 @@ export function client(boot) {
 			textRow({ title: "最多等待（秒）", name: "Timeout", placeholder: String(view.limits.timeout.default), numeric: true }),
 			textRow({ title: "回答长度上限", name: "MaxTokens", placeholder: "不限制", numeric: true }),
 
+			textRow({title:"图片下载域名",name:"ImageHost",placeholder:"仅允许可信域名"}),
 			textRow({ title: "账号名", name: "AccountText", placeholder: "{model} · {balance}" }),
 
 		];
@@ -761,15 +780,126 @@ export function client(boot) {
 	// ---------- 应用壳：页面、头部、导航 ----------
 
 	/** 页面 → 里面的卡片（id 就是 renderOne 用的名字） */
+		const flag=(name,title,hint,cardId)=>row(grow(label(title),h("p",{class:"hint"},hint)),switchControl(val(name)==="1",title,next=>{
+		edit(name,next?"1":"0");renderOne(cardId);
+	}));
+	const sceneCard=()=>{
+		const options=providers(val).map(p=>({value:p.id,label:p.label}));
+		const rows=[];
+		for(const [prefix,title] of Object.entries({Compose:"写作工具",Vision:"视觉智能",Translate:"翻译",Think:"深度思考",Backup:"备用服务"})){
+			const selected=providers(val).find(p=>p.id===val(prefix+"Route"));
+			rows.push(selectRow({title,name:prefix+"Route",options:[{value:"",label:prefix==="Backup"?"未选择":"跟随对话"},...options],after:()=>renderOne("scenes")}));
+			if(prefix!=="Backup" || selected)rows.push(textRow({title:title+"模型",name:prefix+"Model",placeholder:val(modelName(selected||provider()))||"继承服务商模型"}));
+		}
+		return card({title:"分场景模型",hint:"先在上方配置各服务商。模型 ID 留空时继承所选服务。"},
+			list(rows),foot("翻译和深度思考分别用「翻译…」「深度思考…」触发。撰写和识图需在「接管」中开启。"),
+			list([flag("VoiceRoute","语音切换","说「用 GPT 讲个故事」或「切换到 Gemini」。仅本段会话生效。","scenes"),
+			flag("AutoBackup","允许备用服务","限流或临时服务错误时，最多向所选服务再发一次本轮文字。可能产生额外费用。","scenes"),
+			val("AutoBackup")==="1"&&flag("RetryTimeout","超时也切换","主请求分配约六成时间。只在有剩余时间时尝试。","scenes")]),
+			foot("语音指定优先。备用仅用于未开启绘图的普通文字对话，不带历史或照片。更换模型后将重新开始上下文。"));
+	};
+	const presets={
+		"日常助手":"使用用户的语言，先直接回答，再提供一个实用建议。尽量简洁，适合语音朗读。",
+		"简短回答":"用一到两句自然口语回答，省去开场白和 Markdown。",
+		"专业翻译":"准确翻译用户提供的原文，保留数字、专名和语气。未指定目标语言时中英互译。只输出译文。",
+		"编程助手":"先定位问题，给出简洁可验证的代码与测试方法。缺少环境信息时说明假设。",
+		"商务写作":"保留事实、日期和行动项，使用礼貌、直接的商务表达。不编造信息。"
+	};
+	const presetCard=()=>card({title:"对话预设",hint:"选择后可继续编辑，保存后生效。"},
+		h("div",{class:"presets"},Object.entries(presets).map(([text,prompt])=>button({text,small:true,onclick:()=>{
+			edit("SystemPrompt",prompt);ui.promptMode.SystemPrompt="custom";ui.open.SystemPrompt=true;renderOne("prompt:SystemPrompt");toast("已加入草稿");
+		}}))));
+	const dedicatedCard=()=>{
+    const p=provider(),m=val(modelName(p)).trim()||p.model;
+    if(!m||p.missing)return card({title:"模型专属提示词"},foot("先在「模型」选择服务商并填写模型名称。"));
+    const key=JSON.stringify([p.id,m]);
+    const map=JSON.parse(val("ModelPrompts")||"{}");
+    return card({title:"模型专属提示词",hint:p.label+" · "+m},
+      areaRow({value:map[key]||"",placeholder:"留空时使用通用对话提示词",rows:4,oninput:event=>{
+        const value=event.target.value;
+        if(value.trim())map[key]=value;else delete map[key];
+        edit("ModelPrompts",Object.keys(map).length?JSON.stringify(map):"");
+      }}),foot("仅匹配此服务商和模型的对话，优先于通用预设。撰写和识图使用独立提示词。"));
+  };
+  const meterCard=()=>group("用量与费用",[
+		flag("KeepDays","本地七日汇总","只保存每日合计，关闭并保存后删除。","meter"),
+		textRow({title:"输入单价",name:"PriceIn",placeholder:"美元 / 百万 Token"}),
+		textRow({title:"输出单价",name:"PriceOut",placeholder:"美元 / 百万 Token"})
+	],"仅按当前默认模型、已知输入与输出用量估算。不含绘图、缓存差价或其他模型。更换模型时请核对单价。");
+	const diagCard=()=>card({title:"运行诊断",action:linkButton("刷新",reloadStatus)},
+		list([staticRow("面板通信","已连接","good"),
+			staticRow("当前模型",view.config.model||"未配置"),
+			staticRow("模型测试",view.status.test||"尚未验证"),
+			staticRow("识图能力",!view.config.ok?"待配置":view.capabilities.vision?"配置允许 · 待实测":"已关闭"),
+			staticRow("绘图工具",view.capabilities.tools?"已配置 · 待实测":"未开启"),
+			staticRow("图片缓存",Math.ceil(view.cache/1000)+" / 720 KB"),
+			staticRow("最近错误",view.history.find(x=>x.error)?.error||"无记录")]),
+		foot("连接测试会调用模型并计时，可能产生费用。打开面板只能证明面板请求已命中。"),
+		actionRow(button({text:"测试已保存配置",busy:ui.testBusy,onclick:()=>runTest(true)})),
+		ui.savedResult?testResultRow(ui.savedResult):null);
+	async function update(action,data){
+		if(hasDraft()||saving)return toast("请先保存或放弃草稿","bad");
+		const r=await api(action,data);
+		if(!r.ok)return toast(r.error,"bad");
+		view=r;ui.revision=(ui.revision||0)+1;ui.testResult=ui.savedResult=ui.drawResult=null;renderAll();syncBar();toast("已完成");
+	}
+	async function removeData(target,title){
+		if(await ask(title,target==="settings"?"将删除网页配置、密钥、方案、历史和缓存，原生参数保持不变。":"此操作无法撤销。",{confirm:"清除",danger:true})) await update("clear",{target});
+	}
+	const cleanupCard=()=>group("隐私与缓存",[
+		actionRow(button({text:"清除对话",onclick:()=>removeData("chats","清除对话")}),button({text:"清除图片",onclick:()=>removeData("image","清除图片")})),
+		actionRow(button({text:"清空网页数据",danger:true,onclick:()=>removeData("settings","清空网页数据")}))
+	],"追问只在当前隧道保留短期文字，照片不写入对话缓存。网页密钥保存在 Anywhere 本地文件中。");
+	const originCard=()=>card({title:"配置来源",hint:"下列字段由网页覆盖，其余使用规则集参数。恢复单项会立即生效。"},
+		view.saved.length?list(view.saved.map(name=>row(grow(label(name)),linkButton("恢复",async()=>{
+			if(await ask("恢复 "+name,"删除这个网页覆盖值，重新使用原生参数。",{confirm:"恢复"}))await update("save",{remove:[name]});
+		})))):foot("当前没有网页覆盖项。"));
+	async function exportFile(){
+		const result=await api("export");
+		if(!result.ok)return toast(result.error,"bad");
+		const url=URL.createObjectURL(new Blob([JSON.stringify(result.data,null,2)],{type:"application/json"}));
+		const a=h("a",{href:url,download:"Siri-LLM-settings.json"});document.body.append(a);a.click();a.remove();
+		setTimeout(()=>URL.revokeObjectURL(url),30000);
+	}
+	async function stage(action,payload){
+		if(hasDraft()||saving)return toast("请先保存或放弃草稿","bad");
+		const result=await api(action,payload);
+		if(!result.ok)return toast(result.error,"bad");
+		const changes=Object.entries(result.values).filter(([k,v])=>saved(k)!==v);
+		if(!changes.length)return toast("与当前设置一致");
+		const endpoints=changes.filter(([k])=>k.endsWith("URL")).map(([,v])=>v);
+		if(!(await ask("导入 "+changes.length+" 项到草稿",["请只使用可信配置。保存前核对模型、提示词和请求地址。",...endpoints].join("\n"),{confirm:"载入"})))return;
+		for(const [name,value] of changes)edit(name,value);
+		go("models");toast("检查草稿后再保存");
+	}
+	const profileCard=()=>{
+		const name=h("input",{type:"text",maxlength:32,placeholder:"新方案名","aria-label":"方案名称"});
+		const file=h("input",{type:"file",accept:"application/json,.json",hidden:true,onchange:async()=>{
+			const f=file.files[0];file.value="";if(!f)return;
+			if(f.size>256000)return toast("文件超过 256 KB","bad");
+			try{await stage("import",{data:JSON.parse(await f.text())});}catch{toast("无法读取 JSON","bad");}
+		}});
+		return card({title:"配置方案",hint:"最多 6 套，基于已保存配置。"},
+			list([row(name,linkButton("保存方案",async()=>{
+				const n=name.value.trim();if(!n)return toast("请输入方案名","bad");
+				if(view.profiles.includes(n)&&!(await ask("覆盖同名方案",n,{confirm:"覆盖"})))return;
+				await update("profile",{op:"save",name:n});
+			})),...view.profiles.map(n=>row(grow(label(n)),linkButton("载入",()=>stage("profile",{name:n,op:"load"})),linkButton("删除",async()=>{
+				if(await ask("删除方案",n,{confirm:"删除",danger:true}))await update("profile",{name:n,op:"delete"});
+			})))]),file,
+			actionRow(button({text:"导出 JSON",onclick:exportFile}),button({text:"导入 JSON",onclick:()=>file.click()})),
+			foot("不含密钥、额外请求头、自定义请求体、敏感开关或复杂地址。保留提示词和普通服务地址，请妥善保管。导入仅合并非敏感字段。"));
+	};
+
 	const PAGES = [
-		{ id: "overview", label: "概览", glyph: "home", cards: ["hero", "stats", "takeover", "history"] },
-		{ id: "models", label: "模型", glyph: "cpu", cards: ["model", "test", "image"] },
-		{ id: "prompts", label: "提示词", glyph: "text", cards: ["prompt:SystemPrompt", "prompt:ComposePrompt", "prompt:VisionPrompt"] },
-		{ id: "features", label: "接管", glyph: "toggle", cards: ["intro", "feature:vision", "feature:compose", "feature:chat", "feature:account"] },
-		{ id: "settings", label: "设置", glyph: "sliders", cards: ["look", "general", "maintenance", "about"] },
+		{ id: "overview", label: "概览", glyph: "home", cards: ["hero","recent","takeover","stats","history"] },
+		{ id: "models", label: "模型", glyph: "cpu", cards: ["model","test","scenes","image"] },
+		{ id: "prompts", label: "提示词", glyph: "text", cards: ["presets","dedicated","prompt:SystemPrompt", "prompt:ComposePrompt", "prompt:VisionPrompt"] },
+		{ id: "features", label: "接管", glyph: "toggle", cards: ["intro","feature:chat","feature:compose","feature:vision","feature:account"] },
+		{ id: "settings", label: "设置", glyph: "sliders", cards: ["diag","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
 	];
 
-	const BUILDERS = { hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
+	const BUILDERS = {recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
 
 	/** 按 id 生成一张卡片 */
 	const build = id => {
@@ -781,18 +911,12 @@ export function client(boot) {
 	const logo = () => (brandIcons ? picture(brandIcons, "logo") : h("span", { class: "logo" }, icon("bolt", 20)));
 
 	/** 右上角的状态：没配好 / 接管项有关着的 / 运行中 */
-	const statusPill = () => {
-		if (!view.config.ok) return { text: "未配置", tone: "bad" };
-		const off = view.features.filter(item => !item.enabled).length;
-		if (off === 0) return { text: "运行中", tone: "good" };
-		return { text: off === view.features.length ? "已全部关闭" : "部分已关闭", tone: "warn" };
-	};
-
+	const statusPill = () => !chatOn()?{text:"对话交给千问",tone:""}:!view.config.ok?{text:"待配置",tone:"warn"}:{text:"Siri 对话已开启",tone:"good"};
 	const headerKids = () => {
 		const pill = statusPill();
 		const page = PAGES.find(item => item.id === ui.page);
 		return [
-			h("div", { class: "brand" }, logo(), h("div", { class: "brand-text" }, h("p", { class: "app-name" }, "Siri-LLM Anywhere"), h("p", { class: "sub" }, view.config.label ? view.config.label + SEP + view.config.model : "还没选好服务商"))),
+			h("div", { class: "brand" }, logo(), h("div", { class: "brand-text" }, h("p", { class: "app-name" }, "Siri-LLM Anywhere"), h("p", { class: "sub" }, ui.page==="overview"?"控制面板":page.label))),
 			h("h1", { class: "page-title" }, page.label),
 			h("span", { class: "pill " + pill.tone }, pill.text),
 		];
@@ -843,6 +967,7 @@ export function client(boot) {
 
 	/** 换到另一个页面。草稿不受影响 */
 	function go(id) {
+		if(id==="overview"||id==="settings")reloadStatus();
 		ui.page = id;
 		renderChrome();
 		renderPage();
@@ -851,6 +976,10 @@ export function client(boot) {
 
 	// ---------- 保存栏、提示、过期 ----------
 
+	document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&view)reloadStatus();});
+	if(typeof window!=="undefined" && window.setInterval)window.setInterval(()=>{
+		if(view && ui.page==="overview" && document.visibilityState==="visible" && !ui.testBusy && !saving && !hasDraft())reloadStatus();
+	},15000);
 	const countEl = h("span", { class: "count" });
 	const saveButton = h("button", { type: "button", class: "btn primary small", onclick: () => save() }, "保存");
 	const bar = h("div", { class: "savebar", role: "region", "aria-label": "未保存的修改" }, countEl, h("button", { type: "button", class: "btn small", onclick: () => discard() }, "放弃"), saveButton);
@@ -891,14 +1020,17 @@ export function client(boot) {
 	async function save() {
 		saving = true;
 		syncBar();
-		const result = await api("save", { set: draft });
+		const snapshot={...draft};
+		const result = await api("save", { set: snapshot });
 		saving = false;
 		if (!result.ok) {
 			syncBar();
 			return toast(result.error, "bad");
 		}
 		view = result;
-		draft = {};
+		ui.revision=(ui.revision||0)+1;
+		ui.savedResult=ui.testResult=ui.drawResult=null;
+		for(const k of Object.keys(snapshot))if(snapshot[k]===draft[k])delete draft[k];
 		ui.promptMode = {};
 		renderAll();
 		syncBar();
@@ -907,6 +1039,8 @@ export function client(boot) {
 	}
 
 	function discard() {
+		ui.revision=(ui.revision||0)+1;
+		ui.testResult=ui.drawResult=null;
 		draft = {};
 		ui.promptMode = {};
 		renderPage();
@@ -917,14 +1051,16 @@ export function client(boot) {
 
 	/** 把接口返回的运行信息放进 view，并重画受影响的卡片（不动设置项，不打断正在输入的内容） */
 	function applyRuntime(result) {
-		Object.assign(view, { status: result.status, config: result.config, stats: result.stats, history: result.history });
-		for (const id of ["hero", "stats", "takeover", "history"]) renderOne(id);
+		if(!hasDraft()&&!saving) Object.assign(view,result);
+		else Object.assign(view, { host:result.host,week:result.week,cache:result.cache,capabilities:result.capabilities,status: result.status, config: result.config, stats: result.stats, history: result.history });
+		for (const id of ["hero","recent","stats","takeover","history","diag"]) renderOne(id);
 		chrome.header.replaceChildren(...headerKids());
 	}
 
 	async function reloadStatus() {
+		const initial=view,revision=ui.revision;
 		const result = await api("state");
-		if (result.ok && view) applyRuntime(result);
+		if (result.ok && view && view===initial && revision===ui.revision && !saving) applyRuntime(result);
 	}
 
 	async function refreshBalance() {
@@ -943,29 +1079,31 @@ export function client(boot) {
 		}
 	}
 
-	async function runTest() {
-		ui.testBusy = true;
-		ui.testResult = null;
-		renderOne("hero");
-		renderOne("test");
-		ui.testResult = await api("test", { values: draft, prompt: ui.testText });
-		ui.testBusy = false;
-		renderOne("hero");
-		renderOne("test");
-		reloadStatus();
-	}
-
+	async function runTest(savedOnly=false){
+ if(ui.testBusy)return;
+ const snapshot=savedOnly?{}:{...draft},revision=ui.revision,dirty=Object.keys(snapshot).length>0;
+ ui.testBusy=true;ui.testResult=null;for(const id of ["hero","test","diag"])renderOne(id);
+ const r=await api("test",{values:snapshot,prompt:savedOnly?"":ui.testText});
+ ui.testBusy=false;
+ if(!dirty&&revision===ui.revision&&view)ui.savedResult=r;
+ if(!savedOnly&&revision===ui.revision)ui.testResult={...r,draft:dirty};
+ for(const id of ["hero","test","diag"])renderOne(id);
+ if(view)reloadStatus();
+}
 	async function runDraw() {
 		ui.drawBusy = true;
 		ui.drawResult = null;
 		renderOne("image");
-		ui.drawResult = await api("draw", { values: draft, prompt: ui.drawText });
+		const revision=ui.revision;
+		const result=await api("draw", { values: {...draft}, prompt: ui.drawText });
+		if(revision===ui.revision)ui.drawResult=result;
 		ui.drawBusy = false;
 		renderOne("image");
 	}
 
 	async function clearStats() {
 		if (!(await ask("清除统计", "清除累计次数、请求记录、最近一次请求和测试结果？", { confirm: "清除" }))) return;
+		ui.savedResult=null;
 		const result = await api("clear-stats");
 		if (!result.ok) return toast(result.error, "bad");
 		ui.testResult = null;
@@ -975,6 +1113,7 @@ export function client(boot) {
 
 	async function resetAll() {
 		if (!(await ask("恢复为" + source.name, "清掉面板里保存的设置，" + source.reset + "？\n自定义服务商会保留。", { confirm: "恢复", danger: true }))) return;
+		ui.savedResult=ui.testResult=ui.drawResult=null;
 		const result = await api("reset");
 		if (!result.ok) return toast(result.error, "bad");
 		view = result;
@@ -1136,6 +1275,7 @@ export function client(boot) {
 		if (!(await ask("删除服务商", "把「" + name + "」从列表里去掉？\n点「保存」后才真的删除，点「放弃」可以恢复。", { confirm: "删除", danger: true }))) return;
 		for (const field of view.customFields) delete draft[fieldName(id, field)];
 		edit("CustomIds", idsOf(val).filter(other => other !== id).join(","));
+		for(const k of ["Think","Translate","Compose","Vision","Backup"])if(val(k+"Route")==="custom:"+id){edit(k+"Route","");if(k==="Backup")edit("AutoBackup","0");}
 		if (val("Provider") === "custom:" + id) edit("Provider", view.providers[0].id);
 		if (val("ImageProvider") === "custom:" + id) edit("ImageProvider", "");
 		renderPage();

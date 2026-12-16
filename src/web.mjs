@@ -15,6 +15,7 @@ const reply = (status, body="", headers={}) => complete({response:{
 }});
 
 export async function run({url,method,headers,body}) {
+  if (Anywhere.params.get("EnablePanel")==="0") { if(url.split("?")[0].endsWith(ENTRY_PATH))return; return reply(403,"Panel disabled"); }
   const {utf8, hex, base64} = Anywhere.codec;
   const {randomBytes, aesGCM} = Anywhere.crypto;
   const path = url.replace(/^https:\/\/[^/]+/,"").split("?")[0];

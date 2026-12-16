@@ -342,7 +342,14 @@ export async function callModel(cfg, messages, { maxTokens, timeout = cfg.timeou
 	try {
 		response = await fetch({ url: request.url, method: "POST", headers: request.headers, body: request.body, timeout, ...(cfg.policy && { policy: cfg.policy }) });
 	} catch (error) {
-		throw new UpstreamError(`连不上模型服务：${failureText(error)}`);
+		cfg.networkCode = error.code || "network";
+		throw new UpstreamError(`连不上模型服务：${failureText(error)}`,Number.isInteger(error.code)?error.code:undefined);
 	}
+	cfg.networkCode=null;
+	try {
+		const u=JSON.parse(response.body)?.usage;
+		const input=u?.prompt_tokens??u?.input_tokens, output=u?.completion_tokens??u?.output_tokens;
+		if([input,output].every(x=>Number.isSafeInteger(x)&&x>=0)) cfg.usage={input,output};
+	} catch { /* SSE may omit usage */ }
 	return parseResponse(response.status, typeof response.body === "string" ? response.body : "", headerOf(response.headers, "content-type"));
 }

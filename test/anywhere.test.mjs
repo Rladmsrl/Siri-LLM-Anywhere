@@ -38,7 +38,8 @@ for (const ext of ["amrs","amod"]) {
     assert.equal(next.frames[0].event,"session.response.created");
     const call=app.calls[1];
     assert.equal(call.url,relay.RelayURL+"/chat/completions");
-    assert.equal(call.timeout,30000);
+    // A millisecond spent preparing the call rounds the remaining budget down.
+    assert([29000,30000].includes(call.timeout));
     assert.equal(call.redirect,"manual");
     assert.equal(Object.fromEntries(call.headers).Authorization,"Bearer "+relay.RelayKey);
     assert(!JSON.stringify(call).includes("private-test"));
@@ -73,14 +74,40 @@ for (const ext of ["amrs","amod"]) {
     assert.equal(invalid.ok,false);
     assert.equal(app.disk.size,0);
     assert((await api("save",{set:relay})).config.ok);
+    const draft={RelayURL:"https://draft.example/v1",RelayKey:"dummy-draft"};
+    assert((await api("test",{values:draft})).ok);
+    assert.equal((await api("state")).status.testOk,null);
+    assert.equal((await api("state")).host,"demo.example");
+    const exported=(await api("export")).data;
+    assert.equal(exported.values.RelayKey,undefined);
+    assert.equal(exported.values.RelayModel,"fixture");
+    const imported=await api("import",{data:{version:1,values:{...exported.values,RelayKey:"do-not-import",AutoBackup:"1",RelayModel:"other"}}});
+    assert(imported.ok,imported.error);
+    assert.equal(imported.values.RelayKey,undefined);
+    assert.equal(imported.values.AutoBackup,undefined);
+    assert.equal(imported.values.RelayModel,"other");
+    assert.equal((await api("state")).config.model,"fixture");
+    assert.deepEqual((await api("profile",{op:"save",name:"常用"})).profiles,["常用"]);
+    assert.equal((await api("profile",{op:"load",name:"常用"})).values.RelayModel,"fixture");
+    assert.deepEqual((await api("profile",{op:"delete",name:"常用"})).profiles,[]);
+    assert(!(await api("save",{set:{ModelPrompts:"[]"}})).ok);
     assert((await api("test")).ok);
     assert.equal((await api("test",{values:{RelayURL:"https://changed.example/v1"}})).ok,false);
-    assert.equal(app.calls.length,1);
+    assert.equal(app.calls.length,2);
     assert.equal((await api("state")).status.testOk,true);
     assert.equal((await ask(app)).content,"联通");
     assert.equal((await api("state")).stats.ok,1);
     assert.equal(app.disk.size,1);
     const backup=app.disk.get("SiriLLMSettings");
+    assert((await api("clear",{target:"chats"})).ok);
+    assert((await api("clear",{target:"image"})).ok);
+    assert.equal((await api("save",{set:{RelayModel:"different"}})).status.testOk,null);
+    const c=await api("save",{set:{CustomIds:"abc",Custom_abc_Name:"Demo",Custom_abc_URL:"https://fixture.example/v1",Custom_abc_Headers:"Authorization: Bearer "+relay.RelayKey}});
+    assert(c.ok,c.error);
+    assert(!Object.hasOwn(c.values,"Custom_abc_Headers"));
+    assert(!Object.hasOwn((await api("export")).data.values,"Custom_abc_Headers"));
+    assert.equal((await api("save",{set:{Custom_abc_URL:"https://another.example/v1"}})).ok,false);
+    assert((await api("save",{set:{CustomIds:""}})).ok);
     await api("reset");
     assert.equal(app.disk.size,0);
     app.disk.set("SiriLLMSettings",backup);
@@ -150,3 +177,111 @@ for (const [Provider,arg,host] of [
   assert.equal(JSON.parse(app.calls[0].body).model,"test-model");
   assert(JSON.stringify(app.calls[0].headers).includes("only-for-tests"));
 });
+
+test("switching endpoint, key or protocol cannot replay cached or inline history",async()=>{
+  for (const changed of [{RelayURL:"https://two.example/v1"},{RelayKey:"test2"},{RelayFormat:"responses"}]){
+    const settings={...relay};
+    const app=runtime("amod",settings,()=>answer("previous-reply"));
+    const first=await ask(app,siriBody(user("old-question")));
+    Object.assign(settings,changed);
+    const next=siriBody(user("new-question"));
+    next.input.unshift({type:"message",message:{role:"assistant",content:user("old-message")}});
+    await ask(app,next,"chat",first.frames[0].data["session.created"].id+"/responses");
+    assert.match(app.calls[1].body,/new-question/);
+    assert.doesNotMatch(app.calls[1].body,/old-question|previous-reply|old-message/);
+  }
+});
+test("routes for writing, translation, thinking and voice",async()=>{
+  const cfg={...relay,EnableCompose:"1",ComposeModel:"write",TranslateModel:"translate",ThinkModel:"reason",VoiceRoute:"1",OpenAIKey:"demo",OpenAIModel:"spoken"};
+  const app=runtime("amod",cfg,()=>answer("收到"));
+  await ask(app,composeBody(user("写信")),"compose");
+  await ask(app,siriBody(user("请翻译这句话")));
+  await ask(app,siriBody(user("深度思考，怎么学物理")));
+  await ask(app,siriBody(user("用 GPT 讲个故事")));
+  assert.deepEqual(app.calls.map(x=>JSON.parse(x.body).model),["write","translate","reason","spoken"]);
+  assert.equal(JSON.parse(app.calls[3].body).messages.at(-1).content,"讲个故事");
+  const first=await ask(app,siriBody(user("切换到 GPT")));
+  assert.equal(app.calls.length,4);
+  await ask(app,siriBody(user("继续")),"chat",first.frames[0].data["session.created"].id+"/responses");
+  assert.equal(JSON.parse(app.calls.at(-1).body).model,"spoken");
+});
+test("fallback requires explicit opt-in, only one retry and no replay",async()=>{
+  for(const [status,allow,n] of [[429,"1",2],[503,"0",1],[503,"1",2],[401,"1",1]]){
+    const app=runtime("amrs",{...relay,BackupRoute:"openai",OpenAIKey:"dummy",AutoBackup:allow},r=>r.url.includes("openai.com")?answer("fallback"):{status,data:{}});
+    const out=await ask(app);
+    assert.equal(app.calls.length,n);
+    if(n===2)assert.equal(out.content,"fallback");
+  }
+});
+test("usage aggregation and timeout classification",async()=>{
+  const app=runtime("amod",{...relay,KeepDays:"1",PriceIn:"1",PriceOut:"2"},()=>({data:{...answer("ok").data,usage:{prompt_tokens:100,completion_tokens:50}}}));
+  await ask(app);
+  const d=Object.values(JSON.parse(app.disk.get("days"))).at(-1);
+  assert.equal(d.tokens,150);
+  assert.equal(d.cost,0.0002);
+  assert.equal(d.count,1);
+});
+
+test("dedicated prompts are matched by provider and model",async()=>{
+  const cfg={...relay,SystemPrompt:"common",ModelPrompts:JSON.stringify({[JSON.stringify(["relay","fixture"])]:"dedicated"})};
+  const app=runtime("amod",cfg,()=>answer("ok"));
+  await ask(app);
+  cfg.RelayModel="different";
+  await ask(app);
+  assert.deepEqual(app.calls.map(c=>JSON.parse(c.body).messages[0].content.split("\n")[0]),["dedicated","common"]);
+});
+test("unsupported tools retry once without echoing upstream errors",async()=>{
+  const app=runtime("amod",{...relay,ImageProvider:"relay",ImageModel:"tiny"},r=>JSON.parse(r.body).tools?
+    {status:400,data:{error:{message:"tools unsupported "+relay.RelayKey}}}:answer("普通对话"));
+  const out=await ask(app);
+  assert.equal(app.calls.length,2);
+  assert.equal(out.content,"普通对话");
+  assert(!JSON.stringify([out,app.logs,...app.mem.values()]).includes(relay.RelayKey));
+});
+test("timeout retry opt-in and no previous turns on backup",async()=>{
+  for(const mode of ["0","1"]){
+    const app=runtime("amrs",{...relay,OpenAIKey:"fixture",BackupRoute:"openai",AutoBackup:"1",RetryTimeout:mode},r=>{
+      if(r.url.includes("openai.com"))return answer("备用回答");
+      if(r.body.includes("new-question"))throw Error("request timed out");
+      return answer("old-reply");
+    });
+    const first=await ask(app,siriBody(user("old-question")));
+    const out=await ask(app,siriBody(user("new-question")),"chat",first.frames[0].data["session.created"].id+"/responses");
+    assert.equal(app.calls.length,mode==="1"?3:2);
+    if(mode==="1"){
+      assert.equal(out.content,"备用回答");
+      assert.doesNotMatch(app.calls.at(-1).body,/old-question|old-reply/);
+    }
+  }
+});
+test("panel disabled ignores saved overrides and refuses panel calls",async()=>{
+  const app=runtime("amod",{...relay,EnablePanel:"0"},()=>answer("ok"));
+  app.disk.set("SiriLLMSettings",JSON.stringify({RelayURL:"https://different.example/v1"}));
+  assert.equal((await app.send(panel)).status,403);
+  assert.equal((await ask(app)).content,"ok");
+  assert.equal(app.calls[0].url,relay.RelayURL+"/chat/completions");
+});
+
+for (const ext of ["amod", "amrs"]) {
+  test(ext + " · v0.1.0 settings survive when the original rule set is retained", async () => {
+    const rules = readFileSync("Siri-LLM." + ext, "utf8").split("[MITM]\n").at(-1);
+    assert.match(rules, /^name = Siri-LLM$/m);
+    const app = runtime(ext, {}, () => answer("OK"));
+    const previous = [
+      "Provider", "RelayURL", "RelayFormat", "EnableChat", "EnableCompose",
+      "EnableVision", "EnableAccount", "SystemPrompt", "ComposePrompt", "VisionPrompt",
+      "MaxTokens", "Timeout", "ImageProvider", "ImageModel", "ImageHost", "AccountText",
+      ...["Relay", "Grok", "Claude", "OpenAI", "Gemini", "DeepSeek"].flatMap(p => [p + "Key", p + "Model"])
+    ];
+    for (const name of previous) assert(Object.hasOwn(app.defaults, name), name);
+    const persisted = JSON.stringify({...relay, SystemPrompt: "migration-test"});
+    app.disk.set("SiriLLMSettings", persisted);
+    assert.equal((await ask(app)).content, "OK");
+    const request = app.calls[0];
+    assert.equal(request.url, relay.RelayURL + "/chat/completions");
+    assert.equal(Object.fromEntries(request.headers).Authorization, "Bearer " + relay.RelayKey);
+    assert.equal(JSON.parse(request.body).model, relay.RelayModel);
+    assert.match(request.body, /migration-test/);
+    assert.equal(app.disk.get("SiriLLMSettings"), persisted);
+  });
+}

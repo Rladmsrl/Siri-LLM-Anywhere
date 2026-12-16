@@ -1,6 +1,6 @@
 import { secondsLeft } from "./budget.mjs";
 import { BLANK_REFINEMENTS, composeSystem, splitCompose } from "./compose.mjs";
-import { resolveConfig } from "./config.mjs";
+import { configured,route,identity,hostOf,rememberRoute } from "./routing.mjs";
 import { FEATURE_NAMES, identifyFeature, isEnabled } from "./features.mjs";
 import { headerOf } from "./headers.mjs";
 import { IMAGE_TOOL, generateImage, publishImage } from "./image.mjs";
@@ -28,7 +28,7 @@ const failure = (cfg, reason, hint = "") => ({ ok: false, kind: "text", text: li
 /** 服务商说图片有问题时，提醒用户这个模型可能不能识图 */
 const imageHint = error => (imageRejected(error) ? "提示：这个模型可能不能识图，请换一个能识图的模型。" : "");
 /** 日志里怎么称呼这一类请求 */
-const ACTION = { chat: "对话", compose: "创作", vision: "视觉" };
+
 
 
 /**
@@ -146,27 +146,9 @@ async function converse(cfg, messages, started) {
 		return failure(cfg, reasonOf(error), imageHint(error));
 	}
 	const call = reply.toolCalls.find(item => item.name === IMAGE_TOOL.name);
-	if (call) return drawImage(cfg, messages, call, reply.text, left);
+	if (call && cfg.image?.ok) return drawImage(cfg, messages, call, reply.text, left);
 	const text = reply.text.trim();
 	return text ? { ok: true, kind: "text", text } : fail("模型没有返回内容。");
-}
-
-/**
- * 这条请求属于哪段会话、前文是什么。追问发往 /v1/sessions/<会话号>/responses，请求里只有新的一句话，
- * 前文要从自己存的对话里取回来，接在新的话前面；第一次提问就新开一个会话号。
- * @param {string|undefined} url `$request.url`
- * @param {object[]} asked 请求里的内部消息
- * @returns {{session:{id:string,resumed:boolean},messages:object[]}} 会话，以及要发给模型的完整消息
- */
-function openSession(url, asked) {
-	const id = sessionIdOf(url);
-	if (!id) return { session: { id: newSessionId(), resumed: false }, messages: asked };
-	// 请求里已经带着之前的回答，说明发来的就是完整的对话，不用再接
-	const before = asked.some(message => message.role === "assistant") ? [] : recallConversation(id);
-	const photos = before.flatMap(message => message.parts).filter(part => part.type === "image").length;
-	if (before.length) log.info(`追问：带上前文 ${before.length} 条，照片 ${photos} 张`);
-	else log.warn("追问：没找到这段对话的前文（已过期或没存下来），只按这一句回答");
-	return { session: { id, resumed: true }, messages: [...before, ...asked] };
 }
 
 /**
@@ -204,20 +186,54 @@ export async function run(input) {
 			recordPass(feature);
 			return finish({});
 		}
-		const { session, messages } = openSession(input?.url, request.messages);
-		const cfg = resolveConfig(args);
 		const started = Date.now();
-		const outcome = cfg.ok ? await (mode === "compose" ? compose : feature === "vision" ? see : converse)(cfg, messages, started) : { ok: false, kind: "text", text: lines("还没配置好", `原因：${cfg.error}`, `处理：${FIX_HINT}`), error: cfg.error };
-		const ms = Date.now() - started;
-		recordRequest({ ok: outcome.ok, kind: outcome.kind, feature, provider: cfg.provider, label: cfg.label, model: cfg.model, ms, chars: outcome.text.length, error: outcome.error });
-		log.info(`${outcome.kind === "image" ? "绘图" : ACTION[feature]} ${cfg.label ?? "-"} ${cfg.model ?? "-"} ${outcome.ok ? "成功" : `失败：${outcome.error}`} · ${ms} 毫秒 · ${outcome.text.length} 字`);
-
-		if (outcome.ok) {
-			// 模型看不见照片就不存：存了也用不上，还占着本地存储
-			const talk = cfg.vision ? messages : stripImages(messages, IMAGE_GONE);
-			rememberConversation(session.id, [...talk, { role: "assistant", parts: [{ type: "text", text: outcome.text }] }]);
+		const id = sessionIdOf(input.url);
+		const session = {id:id||newSessionId(),resumed:Boolean(id)};
+		// Never trust client-supplied previous turns across a provider change.
+		const current = request.messages.findLast(m=>m.role==="user");
+		if(!current) return finish({});
+		const pick=route(args,feature,current,id);
+		let cfg=configured(args,pick.task,pick.provider==="default"?"":pick.provider);
+		let scope=identity(cfg,feature);
+		const cacheKey=session.id+":"+scope;
+		const previous=id?recallConversation(cacheKey):[];
+		let messages=[...previous,current];
+		let outcome,backup=false,primaryCode;
+		if(!cfg.ok) {
+			outcome={ok:false,kind:"text",text:lines("还没配置好",cfg.error,FIX_HINT),error:"config"};
+		} else if(pick.command) {
+			rememberRoute(session.id,pick.provider);
+			outcome={ok:true,kind:"control",text:"本段对话已切换到 "+cfg.label+" · "+cfg.model+"。请继续提问。"};
+		} else {
+			const canRetry=feature==="chat" && mode==="chat" && !pick.provider && args.AutoBackup==="1" &&
+				args.BackupRoute && !cfg.image && current.parts.every(p=>p.type==="text");
+			const total=cfg.timeout;
+			if(canRetry && args.RetryTimeout==="1") cfg.timeout=Math.max(5,Math.floor(total*0.6));
+			outcome=await (mode==="compose"?compose:feature==="vision"?see:converse)(cfg,messages,started);
+			const code=cfg.networkCode;
+			const transient=[429,500,502,503,504].includes(code) || (args.RetryTimeout==="1" && ["timeout",408].includes(code));
+			if(canRetry && !outcome.ok && transient && secondsLeft(started,total)>=MIN_SECONDS) {
+				const other=configured(args,"Backup");
+				if(other.ok && identity(other,feature)!==scope) {
+					backup=true;
+					primaryCode=code;
+					cfg={...other,image:null,timeout:total};
+					scope=identity(cfg,feature);
+					messages=[current];
+					outcome=await converse(cfg,messages,started);
+				}
+			}
 		}
-
+		if(outcome.kind!=="control"){
+			if(args.PriceIn && args.PriceOut)args.priceScope=identity(configured(args),feature);
+			recordRequest({ok:outcome.ok,kind:outcome.kind,feature,provider:cfg.provider,label:cfg.label,model:cfg.model,
+				host:hostOf(cfg),scope,ms:Date.now()-started,chars:outcome.text.length,backup,primaryCode,usage:cfg.usage,
+				code:outcome.ok?null:cfg.networkCode||(!cfg.ok?"config":outcome.kind==="image"?"image":"reply")},args);
+		}
+		if(outcome.ok && outcome.kind!=="control"){
+			if(pick.provider)rememberRoute(session.id,pick.provider);
+			rememberConversation(session.id+":"+scope,[...stripImages(messages,IMAGE_GONE),{role:"assistant",parts:[{type:"text",text:outcome.text}]}]);
+		}
 		const continueUrl = cfg.site || FALLBACK_SITE;
 		const body = buildBody({ mode, feature, contentKey, outcome, messages, continueUrl, session });
 		finish({ response: { status: 200, headers: SSE_HEADERS, body } });

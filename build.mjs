@@ -33,6 +33,7 @@ function param(name,label,help="",initial="",values) {
   if (values) fields.push("[" + values.join(", ") + "]");
   rows.push(fields.map(x => /[",\r\n]/.test(x) ? '"'+String(x).replaceAll('"','""')+'"' : x).join(", ").trimEnd());
 }
+param("EnablePanel","网页设置","关闭后通过原生参数配置","1",["0","1"]);
 param("Provider","对话服务","只需填写所选服务对应的参数","relay",["relay","openai","deepseek","claude","gemini","grok"]);
 param("RelayURL","中转地址","HTTPS 地址，通常以 /v1 结尾");
 param("RelayKey","中转密钥","只填你信任的中转所需密钥");
@@ -56,7 +57,8 @@ param("ImageModel","绘图模型","选择 relay 时必填");
 param("ImageHost","图片下载域名","仅 URL 结果需要，填写可信的精确主机名");
 param("AccountText","账号显示文字","仅开启账号信息显示时生效","{model} · {balance}");
 const rules = rows.join("\n")+"\n";
-const mod = ["[Module]","name = "+title,"description = v"+version+" · 停用 Siri-Check 后，从设置 → 千问 → 反馈与申诉打开面板。","","[MITM]",rules].join("\n");
+const groups=Object.entries(PROVIDERS).filter(([id])=>id!=="relay").map(([id,p])=>["[Routing]","name = "+p.label+" API","2, "+new URL(p.baseURL).hostname,""].join("\n"));
+const mod = ["[Module]","name = "+title,"description = v"+version+" · 停用 Siri-Check 后，从设置 → 千问 → 反馈与申诉打开面板。","",...groups,"[MITM]",rules].join("\n");
 if (Buffer.byteLength(mod) > 600000) throw Error("Check module sync limit");
 for (const [ext,data] of [["amrs",rules], ["amod",mod]]) {
   writeFileSync("Siri-LLM."+ext,data);

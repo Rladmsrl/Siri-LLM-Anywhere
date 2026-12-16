@@ -4,11 +4,11 @@ import { base64ToBytes, bytesToBase64, describeImage, randomHex } from "./bytes.
 import { IMAGE_HOST, IMAGE_PATH, USER_AGENT } from "./constants.mjs";
 import { headerOf } from "./headers.mjs";
 import { UpstreamError, endpoint, errorMessage, failureText, mergeHeaders, notJsonError } from "./llm.mjs";
-import { CHUNK_CHARS, MAX_CHUNKS, saveImage } from "./state.mjs";
+import { saveImage } from "./state.mjs";
 import { GEMINI_ROOT, isGeminiURL } from "./urls.mjs";
 
-/** 图片原文件的大小上限：最多 MAX_CHUNKS 块，每块 CHUNK_CHARS 个 base64 字符（3 字节变 4 个字符） */
-export const MAX_IMAGE_BYTES = (MAX_CHUNKS * CHUNK_CHARS * 3) / 4;
+/** 按二进制原图大小限制内存缓存。 */
+export const MAX_IMAGE_BYTES = 720000;
 
 /** 字节数 → 一位小数的 MB（向上取，免得「9.0 MB 超过了 9.0 MB」） */
 const megabytes = size => (Math.ceil(size / 1e5) / 10).toFixed(1);
@@ -171,6 +171,6 @@ export function inspectImage(bytes) {
 export function publishImage(bytes) {
 	const info = inspectImage(bytes);
 	const id = randomHex(32);
-	saveImage({ id, mime: info.mime, b64: bytesToBase64(bytes) });
+	saveImage({ id, mime: info.mime, bytes });
 	return { url: `https://${IMAGE_HOST}${IMAGE_PATH}${id}.${info.ext}`, width: info.width, height: info.height };
 }

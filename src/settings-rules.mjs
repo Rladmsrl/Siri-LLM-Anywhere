@@ -1,3 +1,4 @@
+import { fields } from "./routing.mjs";
 import { IMAGE_PROVIDERS, TIMEOUT, normalizeRelayURL } from "./config.mjs";
 import { FORMATS, MAX_CUSTOM, TOKEN_FIELDS, VISION_MODES, isCustomId, parseBody, parseCustomName, parseHeaders, parseProviderId } from "./custom.mjs";
 import { FEATURES } from "./features.mjs";
@@ -82,6 +83,28 @@ const toggle = raw => {
 };
 
 const RULES = {
+	...Object.fromEntries(fields.map(name=>[name,raw=>{
+
+    if(name==="ModelPrompts"){
+      try {
+        const map=JSON.parse(raw||"{}");
+        if(!map || typeof map!=="object" || Array.isArray(map) || Object.keys(map).length>20) throw Error();
+        for(const [key,value] of Object.entries(map)){
+          const pair=JSON.parse(key);
+          if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||!resolveProviderName(pair[0])||
+             typeof pair[1]!=="string"||!pair[1]||pair[1].length>200||typeof value!=="string"||value.length>LIMIT.prompt) throw Error();
+        }
+        const payload=Object.keys(map).length?JSON.stringify(map):"";
+        return payload.length<=24000?ok(payload):fail("模型专属提示词合计过长");
+      } catch {return fail("请检查专属提示词，每条最多 8000 字，共 20 条");}
+    }
+    if(name.endsWith("Model"))return model("模型名称")(raw);
+    if(name.endsWith("Route") && name!=="VoiceRoute") return !raw||resolveProviderName(raw)?ok(raw):fail("请选择有效服务商");
+		if(["AutoBackup","KeepDays","VoiceRoute","RetryTimeout"].includes(name)) return ["0","1"].includes(raw)?ok(raw):fail("无效开关");
+		if(name.startsWith("Price")) return !raw||/^\d{1,7}(\.\d{1,8})?$/.test(raw)?ok(raw):fail("单价请填写非负数字");
+		if(name==="ImageHost") return !raw||/^[a-z0-9.-]+$/i.test(raw)?ok(raw.toLowerCase()):fail("只填图片域名");
+		return singleLine(raw,name,200);
+	}])),
 	Provider: raw => {
 		if (!raw.trim()) return ok("");
 		const name = resolveProviderName(raw);

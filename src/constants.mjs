@@ -17,7 +17,7 @@ export const ENTRY_PATH = "/gateway/oauth/banned";
 export const PANEL_PATH = "/siri-llm/";
 
 /** 请求模型服务时带的 User-Agent（有些中转会拦截默认的 Surge UA） */
-export const USER_AGENT = "SiriLLM/0.1 (Anywhere)";
+export const USER_AGENT = "SiriLLM/0.2 (Anywhere)";
 
 const escapeHost = host => host.replaceAll(".", String.raw`\.`);
 const escapePath = path => path.replaceAll("/", String.raw`\/`);

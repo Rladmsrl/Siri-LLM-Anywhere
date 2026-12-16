@@ -1,4 +1,4 @@
-import { base64ToBytes } from "./bytes.mjs";
+
 import { complete, log } from "./log.mjs";
 
 import { loadImage } from "./state.mjs";
@@ -19,7 +19,7 @@ export function run(input) {
 			log.warn(`本地没有这张图片：${id ?? "地址格式不对"}`);
 			return complete({ response: { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" }, body: NOT_FOUND } });
 		}
-		const bytes = base64ToBytes(image.b64);
+		const bytes = image.bytes;
 		log.info(`返回本地图片 ${id} · ${bytes.length} 字节`);
 		complete({ response: { status: 200, headers: { "Content-Type": image.mime, "Cache-Control": "private, no-store" }, body: bytes } });
 	} catch (error) {

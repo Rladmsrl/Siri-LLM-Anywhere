@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
-import {randomBytes,createCipheriv,createDecipheriv} from "node:crypto";
+import {createHash,randomBytes,createCipheriv,createDecipheriv} from "node:crypto";
 export const origin = "https://oauth2-open.qianwen.com";
 const format = fmt => ({encode:b=>Buffer.from(b).toString(fmt),decode:s=>new Uint8Array(Buffer.from(s,fmt))});
 const codec = {utf8:{encode:s=>new TextEncoder().encode(s),decode:b=>new TextDecoder().decode(b)},hex:format("hex"),base64:format("base64")};
@@ -34,15 +34,16 @@ export function runtime(ext="amrs", config={}, mock=()=>{throw Error("unexpected
     const script = scripts.find(s=>s.match.test(url));
     if (!script) return;
     let result;
-    const Anywhere = {codec, crypto:{aesGCM,randomBytes},log:{info:log,warning:log,error:log,debug:log},
+    const Anywhere = {codec, crypto:{aesGCM,randomBytes,sha256:b=>createHash("sha256").update(b).digest()},log:{info:log,warning:log,error:log,debug:log},
       params:{all:()=>({...defaults,...config}),get:k=>config[k]??defaults[k]},
       store:{
+        get:(k,persist)=>(persist?disk:mem).get(k),
         getString:(k,persist)=>(persist?disk:mem).get(k),
         set:(k,v,persist)=>{
           const map = persist?disk:mem;
           const bytes = [...map.entries()].reduce((n,[key,val])=>key===k?n:n+Buffer.byteLength(val),0);
           if (bytes+v.length>1048576) throw Error("full");
-          map.set(k,codec.utf8.decode(v));
+          map.set(k,k==="image.bytes"?new Uint8Array(v):codec.utf8.decode(v));
         },
         delete:(k,persist)=>(persist?disk:mem).delete(k)
       },

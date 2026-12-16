@@ -1,3 +1,4 @@
+import { category } from "./routing.mjs";
 import { Storage } from "./deps.mjs";
 
 
@@ -37,9 +38,10 @@ const pushHistory = (history, entry) => [entry, ...(Array.isArray(history) ? his
  * 记录一次请求的结果，并累加成功 / 失败次数。
  * @param {{ok:boolean,kind:"text"|"image",feature?:"chat"|"compose"|"vision",provider?:string,label?:string,model?:string,ms:number,chars:number,error?:string}} result 本次结果
  */
-export function recordRequest(result) {
+export function recordRequest(result,args={}) {
+	if(args.KeepDays==="1")try{aggregate(result,args);}catch{}
 	const state = readState();
-	const entry = { ...result, t: Date.now(), error: result.ok ? undefined : "请求失败" };
+	const entry = { ...result, t: Date.now(), error: result.ok ? undefined : (Number.isInteger(result.code)?"HTTP "+result.code+" · ":"")+category(result.code) };
 	patchState({
 		ok: (state.ok ?? 0) + (result.ok ? 1 : 0),
 		fail: (state.fail ?? 0) + (result.ok ? 0 : 1),
@@ -61,12 +63,13 @@ export function recordPass(feature) {
  * 记录一次「测试模型」的结果（不计入累计次数）。只存这几项，模型的回答不存。
  * @param {{ok:boolean,ms:number,provider?:string,model?:string,error?:string}} result 测试结果
  */
-export function recordTest({ ok, ms, provider, model, error }) {
-	patchState({ test: { ok, ms, provider, model, t: Date.now(), error: ok ? undefined : "测试失败" } });
+export function recordTest({ ok, ms, provider, model, scope, error }) {
+	patchState({ test: { ok, ms, scope, provider, model, t: Date.now(), error: ok ? undefined : "测试失败" } });
 }
 
 /** 清除累计次数、放行次数、请求记录、最近一次请求和测试结果（余额缓存和已生成的图片不动） */
 export function resetStats() {
+	Storage.removeItem("days");
 	patchState({ ok: 0, fail: 0, passed: 0, last: undefined, test: undefined, history: undefined });
 }
 
@@ -78,11 +81,51 @@ export function saveBalance(balance) {
 	patchState({ balance: { ...balance, t: Date.now() } });
 }
 
-export function saveImage({id, mime, b64}) {
-  if (b64.length > CHUNK_CHARS) throw new Error("图片超过 540 KB。");
-  Storage.setItem("image", {id, mime, b64, expires: Date.now() + 600000});
+export function clearImages(){
+  Storage.removeItem("image"); Storage.removeItem("image.bytes");
 }
-export function loadImage(id) {
-  const image = Storage.getItem("image");
-  return image?.id === id && image.expires > Date.now() ? image : null;
+export function clearChat(){
+  Storage.removeItem("voice");Storage.removeItem("SiriLLMSessions");
+}
+export function saveImage({id,mime,bytes}){
+  if(bytes.length>720000) throw Error("图片超过 720 KB");
+  clearImages();
+  try {
+    Anywhere.store.set("image.bytes",bytes);
+    Storage.setItem("image",{id,mime,size:bytes.length,expires:Date.now()+600000});
+  } catch {clearImages();throw Error("可用缓存不足，请清理会话或使用较小图片");}
+}
+export function imageInfo(){
+  const item=Storage.getItem("image");
+  if(!item)return;
+  if(!item.size || item.expires<=Date.now()){clearImages();return;}
+  return item;
+}
+export function loadImage(id){
+  const info=imageInfo();
+  if(info?.id!==id)return null;
+  const bytes=Anywhere.store.get("image.bytes");
+  return bytes?.length===info.size ? {...info,bytes}:null;
+}
+
+function day(n=0){
+  const d=new Date(); d.setDate(d.getDate()-n);
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
+}
+export function week(){
+  const values=Storage.getItem("days",{});
+  return Array.from({length:7},(_,i)=>({date:day(6-i),count:0,ok:0,tokens:0,metered:0,priced:0,cost:0,...values[day(6-i)]}));
+}
+function aggregate(result,args) {
+  const history=week(), today=history.at(-1);
+  today.count++;
+  if(result.ok)today.ok++;
+  if(result.usage){
+    const {input,output}=result.usage;
+    today.tokens+=input+output;today.metered++;
+    if(args.PriceIn && args.PriceOut && !result.backup && result.scope===args.priceScope){
+      today.cost+=(input*Number(args.PriceIn)+output*Number(args.PriceOut))/1e6;today.priced++;
+    }
+  }
+  Storage.setItem("days",Object.fromEntries(history.map(item=>[item.date,item])));
 }

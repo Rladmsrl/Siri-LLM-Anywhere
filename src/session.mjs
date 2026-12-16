@@ -71,7 +71,7 @@ export function recallConversation(id, now = Date.now()) {
 export function rememberConversation(id, messages, now = Date.now()) {
 	try {
 		const kept = fit(messages);
-		const others = Object.entries(readSessions()).filter(([key, entry]) => key !== id && now - entry?.t < KEEP_MS && Array.isArray(entry.messages));
+		const others = Object.entries(readSessions()).filter(([key, entry]) => key.split(":")[0] !== id.split(":")[0] && now - entry?.t < KEEP_MS && Array.isArray(entry.messages));
 		if (kept.length) others.push([id, { t: now, messages: kept }]);
 		const entries = others.slice(-KEEP_SESSIONS);
 		try {

@@ -1,3 +1,6 @@
+import {fields,identity,hostOf,configured,tasks} from "./routing.mjs";
+import {Storage} from "./deps.mjs";
+import {clearChat,clearImages,imageInfo,week} from "./state.mjs";
 import { describeAccount } from "./account.mjs";
 import { ARGUMENTS } from "./arguments.mjs";
 import { cachedBalance, getBalance, supportsBalance } from "./balance.mjs";
@@ -97,7 +100,7 @@ export function buildView() {
 	const cfg = resolveConfig(args);
 	const features = describeFeatures(args);
 	const state = readState();
-	const values = {};
+	const values = Object.fromEntries(fields.map(name=>[name,args[name]||""]));
 	const secrets = {};
 	for (const { name, value } of ARGUMENTS) {
 		if (SECRET_NAMES.has(name)) {
@@ -121,15 +124,15 @@ export function buildView() {
 	for (const id of customIds) {
 		for (const field of CUSTOM_FIELDS) {
 			const name = customName(id, field);
-			if (field === "Key") {
+			if (field === "Key" || field === "Headers") {
 				const key = (args[name] ?? "").replace(/^Bearer\s+/i, "");
-				secrets[name] = key ? { hint: key.length > 12 ? maskKey(key) : "" } : null;
+				secrets[name] = key ? { hint: field==="Key" && key.length > 12 ? maskKey(key) : "" } : null;
 			} else values[name] = args[name] ?? "";
 		}
 	}
 
 	const balance = cfg.ok ? cachedBalance(cfg) : undefined;
-	const test = state.test?.provider === cfg.provider && state.test?.model === cfg.model ? state.test : null;
+	const test = cfg.ok && state.test?.scope === identity(cfg) ? state.test : null;
 	const records = Array.isArray(state.history) ? state.history : [];
 	const finished = records.filter(entry => entry.ok === true && typeof entry.ms === "number");
 	const total = (state.ok ?? 0) + (state.fail ?? 0);
@@ -157,6 +160,9 @@ export function buildView() {
 		features,
 		stats,
 		history: records.map(describeEntry),
+		week:args.KeepDays==="1"?week():[], cache:imageInfo()?.size||0, host:hostOf(cfg),
+		profiles:Object.keys(Storage.getItem("profiles",{})),
+		capabilities:{vision:cfg.vision,tools:!!cfg.image?.ok},
 		config: summarize(cfg, resolveImageConfig(args)),
 		status: {
 			test: test ? describeTest(test) : "",
@@ -210,8 +216,20 @@ function save({ set = {}, remove = [] }) {
 	const { values, errors } = normalizeValues(set);
 	if (errors.length > 0) throw new ApiError(errors.map(item => item.error).join("\n"));
 	if (!Array.isArray(remove) || remove.some(name => !isSettingName(name))) throw new ApiError("要恢复的设置项不对。");
-	checkDestination(values);
+	const current=loadArgs(),base=Anywhere.params.all();
+	const changes={...values};
+	for(const name of remove) changes[name]=base[name]||"";
+	checkDestination(changes);
+	for(const name of remove){
+	  if(name.endsWith("Key")&&changes[name]){const url=name.slice(0,-3)+"URL";if((changes[url]??current[url])!==base[url])throw new ApiError("请先恢复原地址，避免密钥发给其他服务。");}
+	}
+	const next={...current,...changes};
+	if(next.AutoBackup==="1" && (!next.BackupRoute||!configured(next,"Backup").ok)) throw new ApiError("请先选定并配置备用服务");
+	for(const task of Object.keys(tasks)) if(next[task+"Route"]?.startsWith("custom:")&&!parseIds(next.CustomIds).includes(next[task+"Route"].slice(7))) throw new ApiError("请重新选择"+tasks[task]+"服务");
+	if(Object.hasOwn(values,"RelayURL")&&values.RelayURL!==base.RelayURL&&!Object.hasOwn(values,"RelayKey")&&!current.RelayKey)values.RelayKey="";
 	saveSettings({ set: values, remove });
+	if(next.KeepDays!=="1")Storage.removeItem("days");
+	if(Object.keys(values).some(k=>/URL$|Key$|Model$|Provider$|Route$|Headers$|Format$/.test(k))||remove.length)clearChat();
 	return buildView();
 }
 
@@ -225,7 +243,7 @@ async function test({ values, prompt }) {
 	if (!cfg.ok) return { ok: false, error: plain(cfg.error) };
 	const text = typeof prompt === "string" ? prompt.trim().slice(0, 2000) : "";
 	const { reply, ...result } = await testModel(cfg, { ...(text && { text }), timeout: Math.min(cfg.timeout, WAIT.test) });
-	recordTest(result);
+	if (!Object.keys(values||{}).length) recordTest({...result,scope:identity(cfg)});
 	return { ok: result.ok, label: cfg.label, model: cfg.model, ms: result.ms, ...(result.ok ? { reply } : { error: result.error }) };
 }
 
@@ -289,7 +307,53 @@ async function balance() {
 	return { ok: true, balance: text ?? null, accountName: describeAccount(cfg, text) };
 }
 
+// Portable snapshots contain no API keys, custom headers, raw body overrides
+// or arbitrary URL paths. Importing presents a draft before any change is applied.
+function portable(values) {
+  const entries=Object.entries(values).filter(([k,v])=>{
+    if(!isSettingName(k)||/(Key|Headers|Body|UserAgent)$/.test(k))return false;
+    if(/URL$/.test(k))return !v || /^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/v\d+(?:beta)?)?\/?$/i.test(v);
+    return !["Policy","LogLevel","AutoBackup","RetryTimeout","VoiceRoute","KeepDays","ImageHost"].includes(k);
+  });
+  return Object.fromEntries(entries);
+}
+function exportSettings(){
+  return {version:1,values:portable(buildView().values)};
+}
+function importSettings(data) {
+  if(data?.version!==1 || !data.values || Array.isArray(data.values)||typeof data.values!=="object") throw new ApiError("请选择本面板导出的 JSON 文件");
+  const {values,errors}=normalizeValues(portable(data.values));
+  if(errors.length)throw new ApiError(errors[0].error);
+  // Do not drop existing custom services when merging a profile.
+  const ids=new Set([...parseIds(loadArgs().CustomIds),...parseIds(values.CustomIds)]);
+  if(ids.size>MAX_CUSTOM)throw new ApiError("自定义服务商过多");
+  values.CustomIds=Array.from(ids).join(",");
+  return {ok:true,values};
+}
+function profile({op,name}){
+  if(typeof name!=="string"||!name.trim()||name.length>32||Object.hasOwn(Object.prototype,name)||name==="prototype") throw new ApiError("请填写有效的方案名");
+  const all=Storage.getItem("profiles",{});
+  if(op==="load")return importSettings(all[name]);
+  if(op==="save"){
+    if(!Object.hasOwn(all,name)&&Object.keys(all).length>=6)throw new ApiError("最多保存 6 套方案");
+    all[name]=exportSettings();
+  }else if(op==="delete")delete all[name];
+  else throw new ApiError("无法识别方案操作");
+  if(Object.keys(all).length)Storage.setItem("profiles",all);
+  else Storage.removeItem("profiles");
+  return buildView();
+}
+function clearData({target}){
+  if(target==="chats")clearChat();
+  else if(target==="image")clearImages();
+  else if(target==="settings"){
+    clearSettings();clearChat();clearImages();resetStats();Storage.removeItem("profiles");Storage.removeItem("SiriLLM");
+  }else throw new ApiError("未知数据类型");
+  return buildView();
+}
+
 const ACTIONS = {
+	clear:clearData, profile, export:()=>({ok:true,data:exportSettings()}), import:({data})=>importSettings(data),
 	state: () => buildView(),
 	save,
 	test,
@@ -298,7 +362,7 @@ const ACTIONS = {
 	balance,
 	/** 清掉面板里保存的设置，改回用模块参数（自定义服务商没有模块参数可退，保留） */
 	reset: () => {
-		clearSettings({ keepCustom: true });
+		clearSettings({ keepCustom: true });clearChat();Storage.removeItem("days");
 		return buildView();
 	},
 	/** 清除累计次数、最近一次请求和测试结果 */

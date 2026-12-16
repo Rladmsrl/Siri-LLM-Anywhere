@@ -97,8 +97,8 @@ button.row{border:0;background:none;text-align:left}
 .value{flex:1;min-width:0;text-align:right;font-size:14.5px;color:var(--muted);overflow-wrap:anywhere;white-space:pre-line}
 .value.good{color:var(--good)}
 .value.bad{color:var(--bad)}
-.row input[type=text],.search{display:block;flex:1;width:100%;min-width:0;height:44px;padding:0 2px;border:0;border-radius:0;outline:0;background:transparent;color:var(--text);font-size:16px;-webkit-appearance:none;appearance:none}
-.row input[type=text]{margin:-6px 0}
+.row input[type=text],.row input[type=password],.search{display:block;flex:1;width:100%;min-width:0;height:44px;padding:0 2px;border:0;border-radius:0;outline:0;background:transparent;color:var(--text);font-size:16px;-webkit-appearance:none;appearance:none}
+.row input[type=text],.row input[type=password]{margin:-6px 0}
 .search{margin:0 0 12px;padding:0 12px;border:.5px solid var(--line-strong);border-radius:9px;background:var(--field)}
 input.secret{-webkit-text-security:disc}
 input::placeholder,textarea::placeholder{color:var(--faint)}
@@ -254,7 +254,7 @@ textarea[readonly]{color:var(--muted)}
 .savebar{bottom:22px;left:calc(50% + (var(--side-w) + 14px) / 2)}
 }
 @media (hover:hover) and (pointer:fine){
-input,textarea,.row input[type=text],.search{font-size:14px}
+input,textarea,.row input[type=text],.row input[type=password],.search{font-size:14px}
 .btn:hover{filter:brightness(.98)}
 .btn.primary:hover{filter:brightness(1.05)}
 .tab:not([aria-current=page]):hover{background:var(--thin)}
@@ -286,4 +286,5 @@ html.theme-minimal{--bg:#f2f2f7;--appbar-bg:rgba(242,242,247,.9);--tabbar-bg:rgb
 @media (prefers-reduced-transparency:reduce){:root{--a-card:1;--a-nav:1;--a-strong:1;--tabbar-bg:var(--bg)}.card,.tabs,html.scrolled .appbar,.savebar,.sheet,.dialog,.notice,.toast{-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media (forced-colors:active){.card,.tabs,.savebar,.sheet,.dialog,.notice,.btn,.pill,.badge{border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none}.card::before,.tabs::before,.savebar::before,.sheet::before,.dialog::before,.notice::before{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.week{display:grid;grid-template-columns:repeat(7,1fr);padding:15px 12px;gap:2px}.week>div{display:grid;justify-items:center;gap:5px;font-size:11px;color:var(--muted)}.week svg{color:var(--link)}.presets{display:flex;flex-wrap:wrap;gap:8px;padding:14px}.row .grow,.row .value,.row>.label,.hero .grow{min-width:0;overflow-wrap:anywhere}.row>.label{max-width:48%}.row .link{flex:none}.hero .big{overflow-wrap:anywhere}.card .btn{white-space:normal;line-height:1.25}.row .grow>.hint{font-size:12px}.appbar .brand-text{min-width:0}@media(max-width:410px){.appbar .app-name{font-size:14px}.appbar .pill{font-size:11px}.row.actions{gap:8px}.row.actions .btn{font-size:14px;padding-inline:6px}}
 `;

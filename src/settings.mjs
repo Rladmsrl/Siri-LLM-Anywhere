@@ -24,7 +24,7 @@ export function readSettings() {
  * @returns {Record<string, string>} 交给 resolveConfig 的参数
  */
 export function loadArgs() {
-  const args = {...parseArgument(Anywhere.params.all()), ...readSettings()};
+  const args = {...parseArgument(Anywhere.params.all()), ...(Anywhere.params.get("EnablePanel")==="0"?{}:readSettings())};
   if (args.ImageProvider === "off") args.ImageProvider = "";
   for (const key of ["EnableAccount","EnableVision","EnableCompose"]) if (args[key] !== "1") args[key] = "0";
   return args;
