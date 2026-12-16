@@ -37,7 +37,11 @@ export function runtime(ext="amrs", config={}, mock=()=>{throw Error("unexpected
     const Anywhere = {codec, crypto:{aesGCM,randomBytes,sha256:b=>createHash("sha256").update(b).digest()},log:{info:log,warning:log,error:log,debug:log},
       params:{all:()=>({...defaults,...config}),get:k=>config[k]??defaults[k]},
       store:{
-        get:(k,persist)=>(persist?disk:mem).get(k),
+        keys:persist=>[...(persist?disk:mem).keys()],
+        get:(k,persist)=>{
+          const v=(persist?disk:mem).get(k);
+          return typeof v==="string"?codec.utf8.encode(v):v;
+        },
         getString:(k,persist)=>(persist?disk:mem).get(k),
         set:(k,v,persist)=>{
           const map = persist?disk:mem;

@@ -56,6 +56,7 @@ param("ImageProvider","绘图服务","需对话模型支持工具调用","off",[
 param("ImageModel","绘图模型","选择 relay 时必填");
 param("ImageHost","图片下载域名","仅 URL 结果需要，填写可信的精确主机名");
 param("AccountText","账号显示文字","仅开启账号信息显示时生效","{model} · {balance}");
+param("RecoveryKey","网页备份恢复码","可选。填入面板生成的 64 位随机恢复码并另行保管。请勿使用 API 密钥。");
 const rules = rows.join("\n")+"\n";
 const groups=Object.entries(PROVIDERS).filter(([id])=>id!=="relay").map(([id,p])=>["[Routing]","name = "+p.label+" API","2, "+new URL(p.baseURL).hostname,""].join("\n"));
 const mod = ["[Module]","name = "+title,"description = v"+version+" · 停用 Siri-Check 后，从设置 → 千问 → 反馈与申诉打开面板。","",...groups,"[MITM]",rules].join("\n");

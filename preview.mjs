@@ -1,10 +1,12 @@
 // Local preview only. All calls use fixtures and in-memory storage.
+import {randomBytes} from "node:crypto";
 import {createServer} from "node:http";
 import {runtime,origin} from "./test/runtime.mjs";
 
 const port=Number(process.env.PORT)||5191;
 const local="http://127.0.0.1:"+port;
-const create=()=>runtime("amod",{RelayURL:"https://demo.example/v1",RelayModel:"demo-model"},({url})=>{
+const RecoveryKey=process.env.PREVIEW_RECOVERY==="1"?randomBytes(32).toString("hex"):"";
+const create=()=>runtime("amod",{RecoveryKey,RelayURL:"https://demo.example/v1",RelayModel:"demo-model"},({url})=>{
   if(url.endsWith("/models")) return {data:{data:[{id:"demo-model"},{id:"demo-vision"}]}};
   if(url.endsWith("/images/generations")) return {data:{data:[{b64_json:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}};
   return {data:{choices:[{message:{content:"本地模拟回复，未调用真实模型。"}}]}};

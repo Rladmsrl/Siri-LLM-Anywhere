@@ -6,6 +6,7 @@ import {headerOf} from "./headers.mjs";
 import {complete} from "./log.mjs";
 import {ApiError, handleApi} from "./web-api.mjs";
 import {pageHeaders, renderPanelPage} from "./web-page.mjs";
+import {SettingsError} from "./settings.mjs";
 import {Storage} from "./deps.mjs";
 
 const slot = "panel-session";
@@ -47,7 +48,7 @@ export async function run({url,method,headers,body}) {
   Storage.setItem(slot,session);
   let result;
   try { result = await handleApi(action,raw); }
-  catch (e) { result = {ok:false,error:e instanceof ApiError ? e.message : "面板操作失败，请检查配置和存储空间。"}; }
+  catch (e) { result = {ok:false,error:e instanceof ApiError || e instanceof SettingsError ? e.message : "面板操作失败，请检查配置和存储空间。"}; }
   const box = aesGCM.encrypt({key,plaintext:utf8.encode(JSON.stringify(result)),aad:utf8.encode("reply:"+id)});
   return reply(200,JSON.stringify({iv:hex.encode(box.nonce), data:base64.encode(box.ciphertext),tag:base64.encode(box.tag)}),
     {"Content-Type":"application/json; charset=utf-8"});

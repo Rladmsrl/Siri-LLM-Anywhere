@@ -15,7 +15,8 @@ import { failureText } from "./llm.mjs";
 import { isChatModel, listModels } from "./models.mjs";
 import { describeEntry, describeTest } from "./panel.mjs";
 import { DEFAULT_PROVIDER, PROVIDERS, resolveProviderName } from "./providers.mjs";
-import { clearSettings, loadArgs, readSettings, saveSettings } from "./settings.mjs";
+import { sealSettings, openSettings, recoveryStatus } from "./recovery.mjs";
+import { clearSettings, loadArgs, readSettings, saveSettings, settingsVersion } from "./settings.mjs";
 import { isSettingName, normalizeValues } from "./settings-rules.mjs";
 import { clearAccountStatus, readState, recordTest, resetStats } from "./state.mjs";
 import { testModel } from "./test-model.mjs";
@@ -96,7 +97,8 @@ function summarize(cfg, image) {
  * @returns {object} 一份 JSON
  */
 export function buildView() {
-	const args = loadArgs();
+	const saved = readSettings();
+	const args = loadArgs(saved);
 	const cfg = resolveConfig(args);
 	const features = describeFeatures(args);
 	const state = readState();
@@ -149,7 +151,9 @@ export function buildView() {
 		version: VERSION,
 		values,
 		secrets,
-		saved: Object.keys(readSettings()),
+		saved: Object.keys(saved),
+		settingsVersion: settingsVersion(saved),
+		recovery: recoveryStatus(),
 		providers: describeProviders(),
 		builtin: { plain: defaultSystemPrompt(false), draw: defaultSystemPrompt(true), compose: DEFAULT_COMPOSE_PROMPT, vision: DEFAULT_VISION_PROMPT },
 		limits: { timeout: TIMEOUT, custom: MAX_CUSTOM },
@@ -354,7 +358,23 @@ function clearData({target}){
   return buildView();
 }
 
+function recover({box,apply}) {
+	const {values,time} = openSettings(box);
+	const routes = Object.entries(values).filter(([name,value]) => name.endsWith("URL") && value)
+		.map(([,url]) => hostOf({baseURL:url}) || "未识别地址");
+	if (apply !== true) return {ok:true,count:Object.keys(values).length,time,routes};
+	// Replace the web layer as a unit. Do not combine two providers' credentials.
+	const remove = Object.keys(readSettings()).filter(k => !Object.hasOwn(values,k));
+	saveSettings({set:values,remove});
+	clearChat();
+	clearAccountStatus();
+	if (values.KeepDays !== "1") Storage.removeItem("days");
+	return buildView();
+}
+
 const ACTIONS = {
+	backup: () => ({ok:true,box:sealSettings(readSettings())}),
+	recover,
 	clear:clearData, profile, export:()=>({ok:true,data:exportSettings()}), import:({data})=>importSettings(data),
 	state: () => buildView(),
 	save,
@@ -395,6 +415,10 @@ export async function handleApi(action, rawBody) {
 			throw new ApiError("提交的内容不是 JSON。");
 		}
 		if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError("提交的内容格式不对。");
+	}
+	if (["save","reset","recover","backup"].includes(action) || (action==="clear" && body.target==="settings")) {
+		if (body.expected !== settingsVersion(readSettings()))
+			throw new ApiError("配置或存储状态已经变化，已停止操作。请保留旧页面并检查原订阅。");
 	}
 	return handler(body);
 }

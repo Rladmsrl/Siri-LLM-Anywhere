@@ -103,6 +103,8 @@ export function client(boot) {
 	 */
 	const api = async (action, body) => {
 		try {
+			if (view && ["save","backup","recover","clear","reset"].includes(action))
+				body={...body,expected:view.settingsVersion};
 			const utf8 = new TextEncoder();
 			const unhex = s => Uint8Array.from(s.match(/../g), pair => parseInt(pair,16));
 			const hex = bytes => Array.from(bytes, n => n.toString(16).padStart(2,"0")).join("");
@@ -385,9 +387,10 @@ export function client(boot) {
 			!recent?"对 Siri 说「问千问，为什么会有彩虹？」然后回到这里查看结果。":null;
 		return card({},
 			h("div",{class:"hero"},modelChip(savedProvider(),config),
-				grow(h("p",{class:"eyebrow"},ready?config.label+" · 当前配置":"首次设置"),
+				grow(h("p",{class:"eyebrow"},ready?config.label+" · 当前配置":"配置待确认"),
 				h("p",{class:"big"},ready?config.model:"选择对话模型")),
 				badge(label,tested?"good":status.testOk===false?"bad":"")),
+			!view.saved.length && !ready ? actionRow(linkButton("以前配过？检查存储和备份",()=>go("settings"))) : null,
 			summary?foot(summary):null,
 			list([host&&staticRow("服务地址",host),status.test&&staticRow("连接测试",status.test,status.testOk?"good":"bad"),
 			status.balanceSupported&&row(h("span",{class:"label"},"余额"),grow(status.balance||"暂无"),linkButton("刷新",refreshBalance))]),
@@ -866,12 +869,17 @@ export function client(boot) {
 		ui.savedResult?testResultRow(ui.savedResult):null);
 	async function update(action,data){
 		if(hasDraft()||saving)return toast("请先保存或放弃草稿","bad");
+		const previousId=view.recovery.id;
 		const r=await api(action,data);
 		if(!r.ok)return toast(r.error,"bad");
 		view=r;ui.revision=(ui.revision||0)+1;ui.testResult=ui.savedResult=ui.drawResult=null;renderAll();syncBar();toast("已完成");
+		if (action==="save"||action==="recover") {
+			if (view.saved.length) await backupCopy(); else forgetCopy(previousId);
+		}
+		if(action==="clear" && data.target==="settings")forgetCopy(previousId);
 	}
 	async function removeData(target,title){
-		if(await ask(title,target==="settings"?"将删除网页配置、密钥、方案、历史和缓存，原生参数保持不变。":"此操作无法撤销。",{confirm:"清除",danger:true})) await update("clear",{target});
+		if(await ask(title,target==="settings"?"将删除网页配置、密钥、方案、历史、缓存和当前恢复码的浏览器副本。原生参数和已下载文件保持不变。":"此操作无法撤销。",{confirm:"清除",danger:true})) await update("clear",{target});
 	}
 	const cleanupCard=()=>group("隐私与缓存",[
 		actionRow(button({text:"清除对话",onclick:()=>removeData("chats","清除对话")}),button({text:"清除图片",onclick:()=>removeData("image","清除图片")})),
@@ -881,12 +889,86 @@ export function client(boot) {
 		view.saved.length?list(view.saved.map(name=>row(grow(label(name)),linkButton("恢复",async()=>{
 			if(await ask("恢复 "+name,"删除这个网页覆盖值，重新使用原生参数。",{confirm:"恢复"}))await update("save",{remove:[name]});
 		})))):foot("当前没有网页覆盖项。"));
+	// Only ciphertext crosses from the script store to the optional browser copy.
+	const localName = id => "siri-llm.backup.1." + id;
+	function localCopy() {
+		if (!view?.recovery?.id) return null;
+		try { return JSON.parse(localStorage.getItem(localName(view.recovery.id))); }
+		catch { return null; }
+	}
+	function forgetCopy(id) {
+		if (!id) return;
+		try { localStorage.removeItem(localName(id)); }
+		catch { toast("无法清除浏览器里的加密副本，请检查网站数据。","bad"); }
+	}
+	async function backupCopy(download=false) {
+		const id = view?.recovery?.id, expected=view?.settingsVersion;
+		if (!id || !view.saved.length) return;
+		if (download && (hasDraft() || saving)) return toast("请先保存或放弃草稿","bad");
+		const result=await api("backup");
+		if (!view || view.settingsVersion!==expected || view.recovery.id!==id) return;
+		if (!result.ok) return toast("备份失败，请勿刷新订阅。"+result.error,"bad");
+		const raw=JSON.stringify(result.box);
+		try {
+			localStorage.setItem(localName(id),raw);
+			if (localStorage.getItem(localName(id))!==raw) throw Error();
+			renderOne("recovery");
+		} catch { toast("浏览器副本写入失败，请下载加密文件。","bad"); }
+		if (download) downloadJson(result.box,"Siri-LLM-backup-"+Date.now()+".json");
+	}
+	async function restoreCopy(box) {
+		if (hasDraft()||saving) return toast("请先保存或放弃草稿","bad");
+		const first=view.settingsVersion;
+		const info=await api("recover",{box});
+		if(!info.ok)return toast(info.error,"bad");
+		const detail=[new Date(info.time).toLocaleString(),...info.routes,
+			"将替换网页设置和网页密钥。仅恢复自己的文件，恢复后先核对服务地址。"].join("\n");
+		if (!await ask("恢复 "+info.count+" 项设置",detail,{confirm:"恢复",danger:true})) return;
+		if(view?.settingsVersion!==first) return toast("配置已变化，请重新确认","bad");
+		await update("recover",{box,apply:true});
+	}
+	const recoveryCard=()=>{
+		const mode=view.recovery.mode, found=!!localCopy(), n=view.saved.length;
+		const file=h("input",{type:"file",accept:"application/json,.json",hidden:true,onchange:async()=>{
+			const f=file.files[0];file.value="";if(!f)return;
+			if(f.size>1600000)return toast("备份文件过大","bad");
+			try{await restoreCopy(JSON.parse(await f.text()));}catch{toast("无法读取加密文件","bad");}
+		}});
+		const code=h("textarea",{readonly:true,hidden:true,rows:3,"aria-label":"新恢复码",spellcheck:"false"});
+		const generate=()=>{
+			if (!code.value) code.value=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+			code.hidden=false;code.select();
+		};
+		return card({title:"配置保护",hint:"独立加密备份包含网页填写的密钥、模型和开关。"},
+			list([staticRow("网页覆盖项",n?n+" 项":"未读到记录"),
+				staticRow("恢复码",mode==="on"?"已设置":mode==="invalid"?"格式不正确":"未设置"),
+				mode==="on"&&staticRow("浏览器副本",found?"已找到，恢复时验证":"未找到")]),
+			!n?foot("升级后变空？先检查原模块、同名规则和旧备份。不要直接保存默认配置。"):null,
+			mode==="on"?[
+				file,actionRow(n?button({text:"下载加密备份",primary:true,onclick:()=>backupCopy(true)}):null,
+					button({text:"从文件恢复",onclick:()=>file.click()})),
+				found?actionRow(button({text:"恢复浏览器副本",onclick:()=>restoreCopy(localCopy())}),
+					linkButton("删除副本",async()=>{
+						if(await ask("删除浏览器副本","不会清除模块配置或已下载的文件。",{danger:true,confirm:"删除"})){
+							forgetCopy(view.recovery.id);renderOne("recovery");
+						}
+					})):null,
+				foot("每次保存后尝试在本浏览器保留密文。网站数据可能被清除，升级前请下载备份并单独保存恢复码。原生参数、方案和历史不在备份内。")
+			]:[
+				foot("已有备份时，请在 Anywhere 的原规则集参数 RecoveryKey 填回原恢复码，再重新打开面板。"),
+				actionRow(button({text:"生成新恢复码",onclick:generate})),code,
+				foot("首次使用请复制生成的 64 位随机码，单独保管并填入 RecoveryKey。重新打开面板后下载备份。不要使用 API 密钥。原生参数可能随客户端同步。")
+			]);
+	};
+	function downloadJson(data,name){
+		const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+		const a=h("a",{href:url,download:name});document.body.append(a);a.click();a.remove();
+		setTimeout(()=>URL.revokeObjectURL(url),30000);
+	}
 	async function exportFile(){
 		const result=await api("export");
 		if(!result.ok)return toast(result.error,"bad");
-		const url=URL.createObjectURL(new Blob([JSON.stringify(result.data,null,2)],{type:"application/json"}));
-		const a=h("a",{href:url,download:"Siri-LLM-settings.json"});document.body.append(a);a.click();a.remove();
-		setTimeout(()=>URL.revokeObjectURL(url),30000);
+		downloadJson(result.data,"Siri-LLM-settings.json");
 	}
 	async function stage(action,payload){
 		if(hasDraft()||saving)return toast("请先保存或放弃草稿","bad");
@@ -923,10 +1005,10 @@ export function client(boot) {
 		{ id: "models", label: "模型", glyph: "cpu", cards: ["model","test","scenes","image"] },
 		{ id: "prompts", label: "提示词", glyph: "text", cards: ["presets","dedicated","prompt:SystemPrompt", "prompt:ComposePrompt", "prompt:VisionPrompt"] },
 		{ id: "features", label: "接管", glyph: "toggle", cards: ["intro","feature:chat","feature:compose","feature:vision","feature:account"] },
-		{ id: "settings", label: "设置", glyph: "sliders", cards: ["diag","accountStatus","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
+		{ id: "settings", label: "设置", glyph: "sliders", cards: ["recovery","diag","accountStatus","general","meter","profiles","sources","cleanup","look","maintenance","about"] },
 	];
 
-	const BUILDERS = {recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,accountStatus:accountStatusCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
+	const BUILDERS = {recovery:recoveryCard,recent:recentCard,scenes:sceneCard,presets:presetCard,dedicated:dedicatedCard,diag:diagCard,accountStatus:accountStatusCard,meter:meterCard,profiles:profileCard,sources:originCard,cleanup:cleanupCard, hero: heroCard, stats: statsCard, takeover: takeoverCard, history: historyCard, model: modelCard, test: testCard, image: imageCard, intro: introCard, look: lookCard, general: generalCard, maintenance: maintenanceCard, about: aboutCard };
 
 	/** 按 id 生成一张卡片 */
 	const build = id => {
@@ -1045,6 +1127,10 @@ export function client(boot) {
 	}
 
 	async function save() {
+		if(saving || !view)return;
+		if (!view.saved.length && !await ask("没有读到原网页配置",localCopy() ?
+			"发现浏览器副本。建议取消，前往「设置 → 配置保护」恢复。继续保存会替换副本。" :
+			"首次使用可继续。若刷新后变空，请先取消，检查原模块、配置方案和备份。",{confirm:"继续保存"})) return;
 		saving = true;
 		syncBar();
 		const snapshot={...draft};
@@ -1062,6 +1148,7 @@ export function client(boot) {
 		renderAll();
 		syncBar();
 		toast(snapshot.EnableAccount==="1" ? "已保存，请重新进入系统设置里的千问页面" : "已保存");
+		await backupCopy();
 		refreshBalance();
 	}
 
@@ -1078,6 +1165,10 @@ export function client(boot) {
 
 	/** 把接口返回的运行信息放进 view，并重画受影响的卡片（不动设置项，不打断正在输入的内容） */
 	function applyRuntime(result) {
+		if (result.settingsVersion!==view.settingsVersion) {
+			toast("检测到存储变化，保留当前页面。请勿直接保存。","bad");
+			return;
+		}
 		if(!hasDraft()&&!saving) Object.assign(view,result);
 		else Object.assign(view, { host:result.host,week:result.week,cache:result.cache,capabilities:result.capabilities,status: result.status, config: result.config, stats: result.stats, history: result.history });
 		for (const id of ["hero","recent","stats","takeover","history","diag","feature:account","accountStatus"]) renderOne(id);
@@ -1141,7 +1232,7 @@ export function client(boot) {
 	}
 
 	async function resetAll() {
-		if (!(await ask("恢复为" + source.name, "清掉面板里保存的设置，" + source.reset + "？\n自定义服务商会保留。", { confirm: "恢复", danger: true }))) return;
+		if (!(await ask("恢复为" + source.name, "清掉面板设置和当前恢复码的浏览器副本，" + source.reset + "？\n自定义服务商会保留。", { confirm: "恢复", danger: true }))) return;
 		ui.savedResult=ui.testResult=ui.drawResult=null;
 		const result = await api("reset");
 		if (!result.ok) return toast(result.error, "bad");
@@ -1150,6 +1241,7 @@ export function client(boot) {
 		ui.promptMode = {};
 		renderAll();
 		syncBar();
+		forgetCopy(result.recovery.id);
 		toast("已恢复");
 	}
 

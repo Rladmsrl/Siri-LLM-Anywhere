@@ -48,14 +48,17 @@ for (const ext of ["amrs","amod"]) {
   });
 
   test(ext+" · panel encryption, save, model test, reboot, Siri and reset",async()=>{
-    const app=runtime(ext,{},()=>answer("联通"));
+    const native={};
+    const app=runtime(ext,native,()=>answer("联通"));
     const redir=await app.send(origin+"/gateway/oauth/banned?foo=1");
     assert.equal(redir.headers.Location,panel);
     assert.equal((await app.send(panel,"GET","",{"sec-fetch-dest":"empty"})).status,403);
     const html=await app.send(panel);
     assert.equal(html.status,200);
     const key=Buffer.from(html.body.match(/"token":"([a-f0-9]{64})"/)[1],"hex");
+    let expected;
     async function api(action,data={}) {
+      data={expected,...data};
       const nonce=randomBytes(12),iv=nonce.toString("hex");
       const box=aesGCM.encrypt({key,nonce,plaintext:Buffer.from(JSON.stringify(data)),aad:Buffer.from(action)});
       const request={iv,data:Buffer.concat([box.ciphertext,box.tag]).toString("base64")};
@@ -67,7 +70,10 @@ for (const ext of ["amrs","amod"]) {
       const out=JSON.parse(r.body);
       const raw=aesGCM.decrypt({key,nonce:Buffer.from(out.iv,"hex"),ciphertext:Buffer.from(out.data,"base64"),tag:Buffer.from(out.tag,"base64"),aad:Buffer.from("reply:"+iv)}).toString();
       assert(!raw.includes(relay.RelayKey));
-      return JSON.parse(raw);
+      if(native.RecoveryKey)assert(!raw.includes(native.RecoveryKey));
+      const result=JSON.parse(raw);
+      if(result.settingsVersion)expected=result.settingsVersion;
+      return result;
     }
     assert.equal((await api("state")).config.ok,false);
     const invalid=await api("save",{set:{RelayURL:"http://demo.example/v1"}});
@@ -120,6 +126,39 @@ for (const ext of ["amrs","amod"]) {
     assert.equal((await api("clear-stats")).status.accountRequest,null);
     assert.equal((await api("save",{set:{EnableAccount:"0"}})).values.EnableAccount,"0");
     assert.equal(await app.send(me),undefined);
+    const current=app.disk.get("SiriLLMSettings");
+    assert.equal((await api("backup")).ok,false);
+    native.RecoveryKey=randomBytes(32).toString("hex");
+    const {box}=await api("backup");
+    assert(box);
+    assert(!JSON.stringify(box).includes(relay.RelayURL));
+    app.disk.set("SiriLLMSettings","{broken");
+    assert.equal((await api("state")).ok,false);
+    assert.equal((await api("save",{set:{Provider:"openai"}})).ok,false);
+    assert.equal(app.disk.get("SiriLLMSettings"),"{broken");
+    app.disk.clear();
+    assert.equal((await api("save",{set:{Provider:"openai"}})).ok,false);
+    assert.equal(app.disk.size,0);
+    const empty=await api("state");
+    assert.equal(empty.saved.length,0);
+    assert.equal(empty.recovery.mode,"on");
+    assert.equal((await api("backup")).ok,false);
+    const original=native.RecoveryKey;
+    native.RecoveryKey=randomBytes(32).toString("hex");
+    assert.equal((await api("recover",{box,apply:true})).ok,false);
+    native.RecoveryKey=original;
+    const bad={...box,data:(box.data[0]==="A"?"B":"A")+box.data.slice(1)};
+    assert.equal((await api("recover",{box:bad,apply:true})).ok,false);
+    assert.equal((await api("recover",{box})).ok,true);
+    assert.equal(app.disk.size,0);
+    const restored=await api("recover",{box,apply:true});
+    assert(restored.ok,restored.error);
+    assert.deepEqual(JSON.parse(app.disk.get("SiriLLMSettings")),JSON.parse(current));
+    assert.equal(restored.values.RelayModel,"fixture");
+    assert.equal(restored.values.EnableAccount,"0");
+    assert.equal(restored.values.AccountText,"助手 · {model} · {balance}");
+    assert.equal((await ask(app)).content,"联通");
+    assert.equal(Object.fromEntries(app.calls.at(-1).headers).Authorization,"Bearer "+relay.RelayKey);
     const backup=app.disk.get("SiriLLMSettings");
     assert((await api("clear",{target:"chats"})).ok);
     assert((await api("clear",{target:"image"})).ok);

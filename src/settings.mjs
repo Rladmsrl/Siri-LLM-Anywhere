@@ -9,22 +9,58 @@ import { Storage } from "./deps.mjs";
  */
 const KEY = "SiriLLMSettings";
 
-/**
- * 读出面板里保存的设置。
- * @returns {Record<string, string>} 名称 → 值；没有保存过时是空对象
- */
+export class SettingsError extends Error {}
+const unreadable = () => new SettingsError("网页配置读取异常，已停止写入。请勿重置或重新导入，先检查原模块和隧道，再重试。");
+
+// A failed disk read must never become a valid empty configuration.
 export function readSettings() {
-	const saved = Storage.getItem(KEY, {});
-	if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-	return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === "string"));
+	let raw, failed = false;
+	try {
+		raw = Anywhere.store.getString(KEY, true);
+	} catch { failed = true; }
+	if (raw == null) {
+		try {
+			const bytes = Anywhere.store.get(KEY, true);
+			if (bytes == null) {
+				if (failed || Anywhere.store.keys(true).includes(KEY)) throw unreadable();
+				return {};
+			}
+			raw = Anywhere.codec.utf8.decode(bytes);
+		} catch { throw unreadable(); }
+	}
+	try {
+		const saved = JSON.parse(raw);
+		if (!saved || typeof saved !== "object" || Array.isArray(saved) ||
+			Object.values(saved).some(v => typeof v !== "string")) throw unreadable();
+		return saved;
+	} catch { throw unreadable(); }
+}
+
+// The UI sees a random version only. Keep the comparison digest in tunnel memory.
+export function settingsVersion(saved) {
+	const fingerprint = Anywhere.codec.hex.encode(Anywhere.crypto.sha256(
+		Anywhere.codec.utf8.encode(JSON.stringify(saved))));
+	const previous = Storage.getItem("settingsGuard");
+	if (previous?.fingerprint === fingerprint) return previous.id;
+	const id = Anywhere.codec.hex.encode(Anywhere.crypto.randomBytes(16));
+	Storage.setItem("settingsGuard", {id, fingerprint});
+	return id;
+}
+
+function commitSettings(next) {
+	if (Object.keys(next).length) Storage.setItem(KEY,next);
+	else Storage.removeItem(KEY);
+	if (JSON.stringify(readSettings()) !== JSON.stringify(next))
+		throw new SettingsError("写入后校验失败，请保留备份并检查存储空间。");
+	return next;
 }
 
 /**
  * 当前生效的参数：模块参数，再用面板里保存的设置盖在上面。所有脚本都从这里取配置。
  * @returns {Record<string, string>} 交给 resolveConfig 的参数
  */
-export function loadArgs() {
-  const args = {...parseArgument(Anywhere.params.all()), ...(Anywhere.params.get("EnablePanel")==="0"?{}:readSettings())};
+export function loadArgs(saved) {
+  const args = {...parseArgument(Anywhere.params.all()), ...(Anywhere.params.get("EnablePanel")==="0"?{}:(saved ?? readSettings()))};
   if (args.ImageProvider === "off") args.ImageProvider = "";
   for (const key of ["EnableAccount","EnableVision","EnableCompose"]) if (args[key] !== "1") args[key] = "0";
   return args;
@@ -39,9 +75,7 @@ export function saveSettings({ set = {}, remove = [] } = {}) {
 	const next = { ...readSettings(), ...set };
 	for (const name of remove) delete next[name];
 	pruneCustom(next);
-	if (Object.keys(next).length > 0) Storage.setItem(KEY, next);
-	else Storage.removeItem(KEY);
-	return next;
+	return commitSettings(next);
 }
 
 /**
@@ -64,6 +98,5 @@ function pruneCustom(settings) {
  */
 export function clearSettings({ keepCustom = false } = {}) {
 	const kept = keepCustom ? Object.entries(readSettings()).filter(([name]) => name === "CustomIds" || parseCustomName(name)) : [];
-	if (kept.length > 0) Storage.setItem(KEY, Object.fromEntries(kept));
-	else Storage.removeItem(KEY);
+	commitSettings(Object.fromEntries(kept));
 }
